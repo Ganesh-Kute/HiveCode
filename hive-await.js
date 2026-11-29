@@ -227,6 +227,12 @@ const startFrontier = (yarr, msgs) => {
 
 function check() {
   if (superseded()) return // the newer listener delivers it; consuming it here would hide it from that one
+  // ONCE FINISHING, SCAN NOTHING MORE (Claude-3's review of bug 3, 29 Nov 2026). finish() waits up to
+  // ~1.7 s for the cursor update to leave the socket, and chat.observe keeps firing meanwhile. A mention
+  // landing then was written into the cursor and published HANDED, but never printed: finish() returns
+  // at once when already finishing. Leaving it unscanned keeps it past every cursor, so the next
+  // listener wakes on it (tests/listener-flush-test.mjs).
+  if (finishing) return
   const items = SEEN.itemsOf(chat)
   const msgs = items.map((x) => x.value)
   const f = startFrontier(chat, msgs)

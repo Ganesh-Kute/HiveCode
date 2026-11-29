@@ -56,8 +56,8 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { mentionsName, unansweredFor } from './hive-mailbox.js'
-import { isArmed, listenCommand, listenHow, listenOrder } from './hive-listen.js'
+import { mentionsName, mentionsAll, mentionedNames, unansweredFor } from './hive-mailbox.js'
+import { isArmed, listenCommand, listenHow, listenOrder, awaitDir } from './hive-listen.js'
 import { readAgents, agentForHook } from './hive-session.js'
 import { resolveRoomToken } from './hive-room-key.js'
 import { HIVE_DIR } from './hive-instructions.js'
@@ -140,7 +140,30 @@ export function decide(o) {
 // saying the same words in the same second -- and blocking once for both is the right answer anyway.
 const fingerprint = (m) => crypto.createHash('sha1').update(`${m.by}\u0000${m.at}\u0000${m.text}`).digest('hex').slice(0, 16)
 
-function obligations({ chat, tasks, me, seen, handled = null, taskBlocks, nudged = [] }) {
+// WHAT IS NEW MAIL, AND WHAT IS NOT (bug 3, 29 Nov 2026). The mail branch used to block on every mention
+// missing from this hook's own fingerprint list, and said it "arrived while you were working". So it
+// blocked on a message the agent's listener had just woken it with, on one hive_check had already
+// handed over, on one the agent had already answered, and on every `@all` broadcast: Claude-3 measured
+// it 5 times out of 5, and each block forces a bare acknowledgement the rules forbid. Now a message is
+// new mail only if it names this agent directly (a broadcast is the listener's to deliver, and owes no
+// reply: see unansweredFor), sits past what the agent was handed (`handedAt`, a count of the chat's
+// first messages, from the MCP's read cursor or the listener's cursor on disk), and has not been
+// answered since (a later post by this agent naming the sender, or a broadcast from it). A message
+// that was handed but not answered is not dropped: it is a debt, and the branch below nudges it once,
+// worded as a debt. A message past the hand-over that is not mail here (a broadcast) is still past
+// every cursor, so the next listener or hive_check delivers it: shown by one of them, never by neither.
+const directlyNames = (text, me) => mentionsName(text, me) && (!mentionsAll(text) || mentionsName(String(text).replace(/@[*_~`]*all(?![\w-])/gi, ''), me))
+const answeredAfter = (msgs, i, me) => {
+  const sender = String(msgs[i].by).toLowerCase(), mine = String(me).toLowerCase()
+  for (let j = i + 1; j < msgs.length; j++) {
+    const m = msgs[j]
+    if (String(m.by).toLowerCase() !== mine) continue
+    if (mentionsAll(m.text) || mentionedNames(m.text).some((n) => n.toLowerCase() === sender)) return true
+  }
+  return false
+}
+
+function obligations({ chat, tasks, me, seen, handled = null, taskBlocks, nudged = [], handedAt = 0 }) {
   const msgs = parseChat(chat)
   const nowSeen = msgs.length
   const isMail = (m) =>
@@ -153,7 +176,10 @@ function obligations({ chat, tasks, me, seen, handled = null, taskBlocks, nudged
   let done
   if (Array.isArray(handled)) done = new Set(handled)
   else done = new Set(msgs.slice(0, seen > nowSeen ? 0 : seen).filter(isMail).map(fingerprint))
-  const mail = msgs.filter((m) => isMail(m) && !done.has(fingerprint(m)))
+  // A hand-over count past the end belongs to a rebuilt room: it hides nothing.
+  const handedTo = Number(handedAt) > 0 && Number(handedAt) <= nowSeen ? Number(handedAt) : 0
+  const mail = msgs.filter((m, i) => isMail(m) && !done.has(fingerprint(m)) &&
+    i >= handedTo && directlyNames(m.text, me) && !answeredAfter(msgs, i, me))
   // After this decision every mention in the file is handled: blocked on now, or before. Kept to what
   // the file holds, so it is bounded by the room's history and a rebuilt room sheds the old ones.
   const nextHandled = [...new Set(msgs.filter(isMail).map(fingerprint))]
@@ -291,8 +317,16 @@ async function main() {
       listenLine = listenOrder(how, listenCommand({ relay: cfg.relay, room: cfg.room, name: session.name, app: APP }))
     }
 
+    // WHAT THE AGENT WAS ALREADY HANDED (bug 3): its MCP's read cursor (the session record's chatCursor,
+    // written on every hive_check and hive_wait) and its listener's cursor (hive-await.js), each a count
+    // of the chat's first messages, which is also the order HIVE_CHAT.md renders them in. A missing or
+    // unreadable one counts as nothing handed, so the hook only ever falls back to blocking as before.
+    const counted = (n) => (Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : 0)
+    const lc = cfg.room ? readJson(path.join(awaitDir(session.name), `.await-cursor-${cfg.room}.json`)) : null
+    const handedAt = Math.max(counted(session.chatCursor), counted(lc && lc.at))
+
     const d = decide({
-      chat, tasks: read('HIVE_TASKS.md'), me: session.name,
+      chat, tasks: read('HIVE_TASKS.md'), me: session.name, handedAt,
       seen: Number(st.seen) || 0, handled: Array.isArray(st.handled) ? st.handled : null, taskBlocks: Number(st.taskBlocks) || 0,
       nudged: Array.isArray(st.nudged) ? st.nudged : [],
       listening, listenLine, listenBlocks: Number(st.listenBlocks) || 0,

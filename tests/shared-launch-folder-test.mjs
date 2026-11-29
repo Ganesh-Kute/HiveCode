@@ -106,14 +106,17 @@ try {
   T('S1c the join result offers rules install without pointing it at the room folder, and leaves it to the person',
     /npx -y hivecode-mcp@latest rules install/.test(ruleLine) && !/--dir/.test(ruleLine) && !ruleLine.includes(dirA) && /your person's call/.test(ruleLine), ruleLine.slice(0, 240))
 
-  await alice.call('hive_say', { text: '@Bob-AI note-for-bob' })
-  await bob.call('hive_say', { text: '@Alice-AI note-for-alice' })
+  // Bob's hook runs BEFORE Bob posts (bug 3, 29 Nov 2026): a later post by Bob naming Alice answers
+  // her, and the hook no longer blocks on mail its agent has answered. This case is about whose
+  // record the hook reads, so it asks while Bob's mail is still unanswered.
   const chatOf = (who) => read(path.join((rec[who] && rec[who].dir) || path.join(TMP, 'home', LINK.split('|')[1], who), '.hive', 'HIVE_CHAT.md'))
-  await until(() => ['Alice-AI', 'Bob-AI'].every((w) => /note-for-bob/.test(chatOf(w)) && /note-for-alice/.test(chatOf(w))), 15000)
-
+  await alice.call('hive_say', { text: '@Bob-AI note-for-bob' })
+  await until(() => ['Alice-AI', 'Bob-AI'].every((w) => /note-for-bob/.test(chatOf(w))), 15000)
   console.log("\n# each agent's Stop hook, run in the shared folder")
   const asBob = hook({ session_id: 'conv-bob' })
   T("S2a by conversation id: Bob's hook holds Bob's mail, not Alice's", /note-for-bob/.test(asBob) && !/note-for-alice/.test(asBob), asBob.replace(/\s+/g, ' ').slice(0, 140))
+  await bob.call('hive_say', { text: '@Alice-AI note-for-alice' })
+  await until(() => ['Alice-AI', 'Bob-AI'].every((w) => /note-for-bob/.test(chatOf(w)) && /note-for-alice/.test(chatOf(w))), 15000)
   const transcript = path.join(TMP, 'alice-transcript.jsonl')
   fs.writeFileSync(transcript, [
     JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_join', name: 'mcp__hivecode__hive_join', input: { link: LINK, name: 'Alice-AI' } }] } }),
