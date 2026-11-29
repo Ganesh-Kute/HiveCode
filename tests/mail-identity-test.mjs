@@ -147,7 +147,11 @@ sec('A6 handed is not read')
   const got = mb.take(chat)
   T('A6a a mention the listener handed over is delivered once more, not dropped (incident I-1)', texts(got.messages).some((t) => /job-one/.test(t)), JSON.stringify(texts(got.messages)))
   T('A6b ...marked as already handed, with the time', got.messages.some((m) => m.handed === '11:01') && /already handed to you at 11:01/.test(got.messages.map(formatMessage).join('\n')))
-  T('A6c ...while ambient chatter the listener already scanned stays skipped, as before', !texts(got.messages).some((t) => /unrelated/.test(t)))
+  // Changed 29 Nov 2026 (bug 2): this used to assert the chatter stays skipped. The listener never showed
+  // it to the agent, and its quiet timeout marks everything it scanned as handed, so skipping buried
+  // every unaddressed instruction (tests/idle-unaddressed-test.mjs). Now it is delivered, untagged.
+  T('A6c ...while ambient chatter the listener only scanned is still delivered, and not tagged as handed',
+    got.messages.some((m) => /unrelated/.test(m.text) && !m.handed), JSON.stringify(got.messages.map((m) => [m.text, m.handed || ''])))
   T('A6d ...and it is never handed over a third time', mb.take(chat).messages.length === 0)
 
   const mu = createMailbox({ me: 'C', startAt: 1 })

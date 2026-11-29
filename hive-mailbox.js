@@ -502,7 +502,10 @@ export function createMailbox({ me, startAt = 0, frontier = null }) {
   // null until the first Y.Array read, which seeds it from `cursor` once (the migration from a count)
   let read = frontier && typeof frontier === 'object' ? makeFrontier(frontier) : null
   // What this agent's LISTENER handed over (A6). It never marks anything read: a mention it covers is
-  // delivered once more, tagged; ambient lines it already scanned stay skipped, as before 0.14.4.
+  // delivered once more, tagged. It never hides an unaddressed line (bug 2, 29 Nov 2026): the listener
+  // only ever shows the agent mentions, and its quiet timeout publishes everything it scanned as
+  // handed, so skipping the unaddressed lines it covered buried every instruction that named nobody,
+  // from hive_check and hive_read_chat alike (tests/idle-unaddressed-test.mjs).
   let handed = null // { frontier: {client: clock}, at: 'hh:mm' }
 
   function collectY(yarr, { advance }) {
@@ -514,8 +517,7 @@ export function createMailbox({ me, startAt = 0, frontier = null }) {
       if (f.has(id)) continue
       if (advance) f.add(id) // seen = walked, whatever it was and wherever it landed
       if (!m || m.by === me) continue
-      const wasHanded = handed && covers(handed.frontier, id)
-      if (wasHanded && !mentionsName(m.text, me)) continue
+      const wasHanded = handed && covers(handed.frontier, id) && mentionsName(m.text, me)
       incoming.push(wasHanded ? { ...m, handed: handed.at || true } : m)
     }
     if (advance) { read = f; cursor = items.length }
