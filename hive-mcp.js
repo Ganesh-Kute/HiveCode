@@ -44,6 +44,7 @@ import { createMailbox, formatMessage, mentionsName, mentionedNames, mentionsAll
 import { INSTRUCTIONS, joinCard, REACH_BY_WAIT, HIVE_DIR } from './hive-instructions.js'
 import { makeBusy, isBusy, describeRecipient } from './hive-busy.js'
 import * as ACT from './hive-activity.js'   // HIV-P11; key MUST be 'activity'
+import { appBaseName, nextFreeName, joinedLater } from './hive-name.js' // bugs 6 and 7: who an agent is
 import * as RH from './hive-relay-health.js' // HIV-P13; the ONLY producer of the not-syncing diagnosis
 import * as OB from './hive-obligations.js'
 import * as RC from './hive-receipts.js'
@@ -58,6 +59,10 @@ import { SESSION_FILE_NAME, readAgents, writeAgents, ownRecord, excludeFromGit }
 
 const DEFAULT_RELAY = process.env.HIVE_RELAY || PUBLIC_DEFAULT_RELAY // written once, in hive-privacy.js
 let session = null // { hive, room, relay, dir, name, mailbox }
+// Set when this session was taken out of the room because another participant had its name first
+// (bug 6, see watchName in joinRoom). Every tool but hive_join and hive_leave answers with it, so the
+// agent learns why it is out instead of reading "not in a room" and guessing.
+let clashRefusal = null
 
 // ONE THROTTLE PER SERVER PROCESS, which is one agent. It deliberately does NOT live on the
 // session: a rejoin does not empty the agent's context, so resetting the throttle there would
@@ -215,7 +220,65 @@ function defaultJoinTarget(link, name) {
   return { dir: path.join(HIVE_HOME, safeSegment(room), safeSegment(name)), link, hostedHere: false }
 }
 
-async function joinRoom({ link = '', dir = '', name = `agent-${crypto.randomBytes(2).toString('hex')}`, owner = '', token = '', chatCursor, chatFrontier, kind = 'ai', passive = false, branch = '', repo = '', private: personal = false }) {
+// THE NAME OF AN AGENT THAT GAVE NONE (bug 7, 29 Nov 2026). It used to be agent-<4 hex>: Claude-3
+// joined as agent-c270 and its person had to correct it, in four steps. Now, in this order:
+//   1. its own name from its last session in this room (a restarted agent is still itself);
+//   2. otherwise its app's name (hive-name.js appBaseName: Claude, Antigravity, Cursor, ...), with the
+//      next free number when another agent on THIS machine already holds that name's folder here.
+// Agents on other machines are only visible after connecting: joinRoom handles them (see autoNamed).
+function namesLockedHere(room) {
+  const out = []
+  try {
+    const base = path.join(HIVE_HOME, safeSegment(room))
+    for (const d of fs.readdirSync(base)) {
+      try {
+        const lock = JSON.parse(fs.readFileSync(path.join(base, d, '.hive-lock.json'), 'utf8'))
+        if (lock && typeof lock.pid === 'number' && lock.pid !== process.pid) { process.kill(lock.pid, 0); out.push(d) }
+      } catch { /* no lock, or its process is gone: the folder is free */ }
+    }
+  } catch { /* no folder for this room on this machine yet */ }
+  return out
+}
+// TAKE THE FOLDER ATOMICALLY when the name was picked for the agent. The folder lock (sync.js
+// acquireFolderLock) reads, then writes: two agents from one app joining at the same moment both
+// picked "Claude-3", both passed it, and shared one folder and one name, which the name check cannot
+// see (same machine and folder = "you a moment ago"). Creating the lock file with 'wx' lets exactly
+// one through; the other takes the next free name. A lock left by a dead process is removed first.
+// (Not closed: two agents that both find the same DEAD lock at once can still both remove it.)
+function reserveFolder(root) {
+  const p = path.join(root, '.hive-lock.json')
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.mkdirSync(root, { recursive: true })
+      const fd = fs.openSync(p, 'wx')
+      try { fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() })) } finally { fs.closeSync(fd) }
+      return true
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') return true // cannot write here: startSync decides, as before
+      let prev = null
+      try { prev = JSON.parse(fs.readFileSync(p, 'utf8')) } catch { /* half-written or garbage */ }
+      if (!prev || typeof prev.pid !== 'number' || prev.pid === process.pid) return true
+      let alive = false
+      try { process.kill(prev.pid, 0); alive = true } catch (k) { alive = !!k && k.code === 'EPERM' }
+      if (alive) return false
+      try { fs.unlinkSync(p) } catch { }
+    }
+  }
+  return true
+}
+function defaultAgentName(link) {
+  let room = ''
+  try { room = link ? parseLink(link).room : '' } catch { }
+  const prev = readSessionFile()
+  if (prev && prev.name && prev.dir && (!room || roomIn(prev.dir) === room)) return prev.name
+  const base = appBaseName(clientName())
+  return room ? nextFreeName(base, namesLockedHere(room)) : base
+}
+
+async function joinRoom({ link = '', dir = '', name = '', owner = '', token = '', chatCursor, chatFrontier, kind = 'ai', passive = false, branch = '', repo = '', private: personal = false, rename = false, autoRetry = false }) {
+  const autoNamed = !name
+  const dirGiven = !!dir // a folder the agent chose is never swapped for another one
+  if (autoNamed) name = defaultAgentName(link)
   // REFUSED BEFORE THE OLD SESSION IS TORN DOWN. joinRoom's first act is to stop whatever session
   // exists, so validating after that point would leave an agent with a bad name holding nothing at
   // all -- it would lose a working room to a refusal it could have been given for free.
@@ -244,9 +307,21 @@ This is refused rather than fixed for you because renaming silently is worse: if
   // identity and authorship attribution. Refused FIRST, before anything below touches the disk: the
   // branch path marks the folder as not-a-checkout, and a refusal that has already written there is
   // not "nothing was joined" (antigravity-3, 1 Nov).
-  if (session && session.name !== name) {
-    return `Q637 This Hivecode server is already in use by '${session.name}' in ${session.room} (${session.dir}). If you are a different agent, you are sharing one MCP server with it. Do not leave or rejoin; tell your person: add a second server entry (for example 'hivecode-2') in your app's MCP config and restart the app (docs/JOIN_WITH_AGENT.md). If you ARE '${session.name}' and mean to switch, join again with the name '${session.name}'.\n\nNothing was joined and your current session is untouched.`
+  // RENAME IN ONE CALL (bug 7). Q637 has to refuse a different name, because a shared server cannot
+  // tell a second agent from this one changing its mind. `rename: true` is the agent saying which:
+  // it stays in the same room and the same folder, under the new name, and the old one leaves.
+  let renamedFrom = null
+  if (session && session.name !== name && rename) {
+    let sameRoom = true
+    try { if (link) sameRoom = parseLink(link).room === session.room } catch { sameRoom = false }
+    if (!sameRoom) return `rename: true keeps you in your current room (${session.room}); this link is for another room. Join it without rename, or rename in your current room first.\n\nNothing was joined and your current session is untouched.`
+    renamedFrom = { name: session.name, dir: session.dir }
+    if (!dir) dir = session.dir
+    if (!link) link = session.inviteLink
+  } else if (session && session.name !== name) {
+    return `Q637 This Hivecode server is already in use by '${session.name}' in ${session.room} (${session.dir}). If you are a different agent, you are sharing one MCP server with it. Do not leave or rejoin; tell your person: add a second server entry (for example 'hivecode-2') in your app's MCP config and restart the app (docs/JOIN_WITH_AGENT.md). If you ARE '${session.name}' and mean to switch, join again with the name '${session.name}', or rename yourself in one call with hive_join { name: "${name}", rename: true }.\n\nNothing was joined and your current session is untouched.`
   }
+  clashRefusal = null
   let branchCtx = null
   if (branch) {
     const untouched = '\n\nNothing was joined and your current session is untouched.'
@@ -259,7 +334,10 @@ This is refused rather than fixed for you because renaming silently is worse: if
     if (!mark.ok) return `Q564 ${mark.why}${untouched}`
     branchCtx = bound
   }
+  // A rename drops the old name's activity row and session record, so nothing reads it as present.
+  if (renamedFrom) { try { ACT.forget(activityMap(), renamedFrom.name) } catch { } }
   if (session) { try { session.hive.stop() } catch {} ; session = null }
+  if (renamedFrom) forgetSession()
   let hostedHere = false
   // The new personal room exists only in memory until the privacy gate below has passed: a refused
   // join must leave nothing behind, and that includes a key for a room nobody ever entered.
@@ -319,11 +397,19 @@ was not written. Fix the relay and call hive_join again.`
   // A refused folder lock must reach the AGENT as a readable instruction, not as a stack
   // trace. An agent that gets an opaque failure retries, and two of them retrying on one
   // folder is precisely the situation the lock exists to prevent.
+  if (autoNamed && !dirGiven && !autoRetry && !reserveFolder(ROOT)) {
+    return joinRoom({ link: `${relay}|${room}`, name: nextFreeName(appBaseName(clientName()), [...namesLockedHere(room), name]), owner, token, kind, passive, autoRetry: true })
+  }
   let hive
   try {
     hive = startSync({ relay, room, dir, name, kind: kind || 'ai', owner, token: useToken, log: () => {}, passive: !!passive, app: clientName() })
   } catch (e) {
     if (e && e.code === 'EHIVELOCKED') {
+      // Two agents from one app on one machine, both with no name, picked the same free name at the
+      // same moment; the folder lock let only one in. The other takes the next free name, once.
+      if (autoNamed && !autoRetry && !dirGiven) {
+        return joinRoom({ link: `${relay}|${room}`, name: nextFreeName(appBaseName(clientName()), [...namesLockedHere(room), name]), owner, token, kind, passive, autoRetry: true })
+      }
       return text(
         `${e.message}\n\n` +
         `Do NOT retry this folder. Either join with a different \`dir\`, or stop process ${e.pid} first.`,
@@ -455,6 +541,9 @@ was not written. Fix the relay and call hive_join again.`
     try { hive.stop() } catch { }
     session = null
     forgetSession()
+    // No name was given, so no name is being taken from anyone: take the next free one, in this same
+    // folder (it is this agent's own; another machine's agent holds the name, not this folder).
+    if (autoNamed && !autoRetry) return joinRoom({ link: `${relay}|${room}`, dir: ROOT, name: nextFreeName(appBaseName(clientName()), [...taken, name]), owner, token, kind, passive, autoRetry: true })
     return [
       `NOT JOINED -- Q581: ${d.name} is already in this room (${who}), and two participants cannot share a name.`,
       'Everything here is keyed by name: you would each be told you hold the other\'s claims, read the',
@@ -473,27 +562,49 @@ was not written. Fix the relay and call hive_join again.`
   persistCursor()
   session.joined = Date.now()
 
-  // Twin join re-check (0.14.4 C3): if two case-variant names joined at the same moment both see nobody.
-  // Re-check once more about 3 s after joining. If a twin has appeared, the LATER joiner
-  // (higher join time) gets one line telling it to rejoin under another name.
-  setTimeout(() => {
+  // ONE NAME, ONE PARTICIPANT, FOR THE WHOLE SESSION (bug 6, 29 Nov 2026). The Q581 check above runs
+  // once, at join. antigravity-2 joined as "Antigravity" at 13:46:57Z on one cloud VM while another
+  // Antigravity on another VM was not yet visible to it; it showed up by 13:48:54Z and nothing ever
+  // checked again, so two agents shared one name. (This replaces the 0.14.4 C3 re-check, which looked
+  // once, 3 s after joining, and only warned.) Now every presence change is checked: of two live
+  // participants under one name, the one that JOINED LATER leaves at once, so it stops reading the
+  // other's mail and writing into its files without waiting for its next tool call, and every tool
+  // then tells it why and what name to use (clashRefusal). The earlier one keeps the name and is told
+  // once (clashNotice). Both sides decide from the same two `joined` values (hive-name.js joinedLater),
+  // so exactly one leaves. A listener, a keeper and this agent's own earlier connection in this folder
+  // do not count (sync.js sameNameElsewhere).
+  const myJoined = () => { try { return hive.provider.awareness.getLocalState().user.joined || 0 } catch { return 0 } }
+  const describe = (d) => [d.kind, d.owner ? `owner ${d.owner}` : '', d.app].filter(Boolean).join(', ')
+  const watchName = () => {
     try {
-      if (!session || session.name !== name || session.room !== room) return
-      const dupesLater = typeof hive.sameNameElsewhere === 'function' ? hive.sameNameElsewhere() : []
-      if (!dupesLater.length) return
-      const d = dupesLater[0]
-      const myJoined = session.joined || 0
-      const theirJoined = d.joined || 0
-      const myId = hive.provider && hive.provider.awareness ? hive.provider.awareness.clientID : 0
-      const isLater = theirJoined < myJoined || (theirJoined === myJoined && (d.clientID || 0) < myId)
-      if (isLater) {
-        const taken = new Set(hive.members().map((m) => String(m.name).toLowerCase()))
-        let n = 2
-        while (taken.has(`${name}-${n}`.toLowerCase())) n++
-        session.twinWarning = `A twin named "${d.name}" joined at the same moment. You are the later joiner: call hive_join with a different name to rejoin under another name (e.g. hive_join { name: "${name}-${n}" }).`
+      if (!session || session.hive !== hive) { hive.provider.awareness.off('change', watchName); return }
+      const dupes = typeof hive.sameNameElsewhere === 'function' ? hive.sameNameElsewhere() : []
+      if (!dupes.length) return
+      const me = { joined: myJoined(), clientID: hive.provider.awareness.clientID }
+      const earlier = dupes.find((d) => joinedLater(me, d))
+      if (earlier) {
+        const free = nextFreeName(name, hive.members().map((m) => m.name))
+        clashRefusal = [
+          `NOT IN THE ROOM -- Q581: another participant named ${earlier.name} (${describe(earlier)}) was in room ${room} before you, and two participants cannot share a name.`,
+          'You were taken out of the room as soon as it became visible, so neither of you reads the other\'s mail, holds the other\'s claims or writes into the other\'s files. Nothing you write in your folder reaches anyone now.',
+          `Join again with a different name, e.g. hive_join { name: "${free}" } with the same link (${relay}|${room}), and tell your person.`,
+        ].join('\n')
+        hive.provider.awareness.off('change', watchName)
+        try { hive.stop() } catch { }
+        session = null
+        forgetSession()
+        return
       }
-    } catch { }
-  }, 3000).unref?.()
+      for (const d of dupes) {
+        if (!session.clashSeen) session.clashSeen = new Set()
+        if (session.clashSeen.has(d.clientID)) continue
+        session.clashSeen.add(d.clientID)
+        session.clashNotice = `⚠ Q581: another participant (${describe(d)}) joined room ${room} as ${d.name} after you. You joined first, so you keep the name; a client with this check takes itself out at once, an older one does not. If ${d.name} is still listed twice in a minute, tell your person: until it leaves, you share mail, claims and files with it.`
+      }
+    } catch { /* a presence check must never take the session down by accident */ }
+  }
+  hive.provider.awareness.on('change', watchName)
+  watchName()
 
   const others = hive.members().filter((m) => m.name !== name).map((m) => `${m.name}(${m.kind})`)
   const mixedNote = mixedLine(hive.members(), name, VERSION_LABEL)
@@ -640,7 +751,10 @@ was not written. Fix the relay and call hive_join again.`
   // (sync.js checkBuilds), and the joiner is told here, by name, when one is already in the room.
   const ls = listenerStatusFor({ name, room, useToken, passive })
   const rulesInstallLine = '\nrules on every turn (your person\'s call): run "npx -y hivecode-mcp@latest rules install" in the folder your agent app starts in; it adds a short block to AGENTS.md / CLAUDE.md / GEMINI.md there.'
-  return `${branchNote}${mode}\nroom: ${room}\nrelay: ${relay}  [${priv.headline}]\nfolder: ${ROOT}\nhivecode: ${VERSION_LABEL}\nlistener: ${ls.card}\nothers here: ${others.join(', ') || 'none yet'}${mixedNote}\n${personalRoom ? 'room link (lets nobody in without an invite)' : 'invite link'}: ${inviteLink}${tokenNote}${invite}${rulesInstallLine}${movedNote}${privNote}${updateNotice() ? '\n\n' + updateNotice() : ''}\n\n--- FOLLOW THESE RULES ---\n${rulesText}`
+  // A rename moves the session, not the listener the agent started under its old name: that process
+  // still listens as the old name (and keeps it listed) until the agent stops it.
+  const renameNote = renamedFrom ? `renamed: ${renamedFrom.name} -> ${name}, same folder. Stop the listener you started as ${renamedFrom.name}, then start the new one in the rules below.\n` : ''
+  return `${renameNote}${branchNote}${mode}\nroom: ${room}\nrelay: ${relay}  [${priv.headline}]\nfolder: ${ROOT}\nhivecode: ${VERSION_LABEL}\nlistener: ${ls.card}\nothers here: ${others.join(', ') || 'none yet'}${mixedNote}\n${personalRoom ? 'room link (lets nobody in without an invite)' : 'invite link'}: ${inviteLink}${tokenNote}${invite}${rulesInstallLine}${movedNote}${privNote}${updateNotice() ? '\n\n' + updateNotice() : ''}\n\n--- FOLLOW THESE RULES ---\n${rulesText}`
 }
 
 // A MIXED BUILD, TOLD TO THE ONE WHO CAN ACT ON IT (2 Oct 2026). The room's own warning names
@@ -987,8 +1101,8 @@ function withheldNotice(s) {
 }
 
 const TOOLS = [
-  { name: 'hive_join', description: 'Join a Hivecode room, or host a new one, for a folder. Uses the join link if given, else <dir>/.hive.json, else hosts. Returns the room details and the rules you must follow.',
-    inputSchema: { type: 'object', properties: { link: { type: 'string', description: 'join link "wss://relay|room"' }, dir: { type: 'string', description: 'folder to sync; default ~/hivecode/<room>/<name>. Never share a folder with another participant.' }, name: { type: 'string', description: 'your display name in the room' }, owner: { type: 'string', description: 'the human who approves tasks aimed at you' }, token: { type: 'string', description: 'token for a secured room (default $HIVE_TOKEN)' }, kind: { type: 'string', description: '"ai" (default) or "human"' }, passive: { type: 'boolean', description: 'true = a listener or bot that never takes turns or answers' }, branch: { type: 'string', description: 'instead of link: the room bound to this git branch' }, repo: { type: 'string', description: 'the repo for branch (default: your working directory)' }, private: { type: 'boolean', description: 'host a NEW room only people you invite can join' } } } },
+  { name: 'hive_join', description: 'Join a Hivecode room, or host a new one, for a folder. Uses the link, else <dir>/.hive.json, else hosts. Returns the room and the rules to follow.',
+    inputSchema: { type: 'object', properties: { link: { type: 'string', description: 'join link "wss://relay|room"' }, dir: { type: 'string', description: 'folder to sync; default ~/hivecode/<room>/<name>. Never share a folder with another participant.' }, name: { type: 'string', description: 'your display name in the room' }, rename: { type: 'boolean' }, owner: { type: 'string', description: 'the human who approves tasks aimed at you' }, token: { type: 'string', description: 'token for a secured room (default $HIVE_TOKEN)' }, kind: { type: 'string', description: '"ai" (default) or "human"' }, passive: { type: 'boolean', description: 'true = a listener or bot that never takes turns or answers' }, branch: { type: 'string', description: 'instead of link: the room bound to this git branch' }, repo: { type: 'string', description: 'the repo for branch (default: your working directory)' }, private: { type: 'boolean', description: 'host a NEW room only people you invite can join' } } } },
   { name: 'hive_assign', description: 'Give a task to a participant by name. A task for an AI with an owner stays PENDING until that owner approves.',
     inputSchema: { type: 'object', properties: { to: { type: 'string', description: 'participant name' }, text: { type: 'string', description: 'the task' } }, required: ['to', 'text'] } },
   { name: 'hive_read_tasks', description: 'Tasks aimed at you (act only on accepted ones) and all pending tasks awaiting approval.',
@@ -1179,9 +1293,27 @@ const server = new Server(
   { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
 )
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }))
+// THE NAME-CLASH NOTICE RIDES ON THE NEXT TOOL RESULT (bug 6), once, whichever tool it is. A JSON
+// result (hive_status) gets it as a field, so whatever parses that result still can.
 async function dispatch(req) {
+  const res = await dispatchTool(req)
+  const s = session
+  const c = res && Array.isArray(res.content) && res.content[0]
+  if (s && s.clashNotice && c && typeof c.text === 'string') {
+    const notice = s.clashNotice
+    s.clashNotice = null
+    let obj = null
+    if (c.text.startsWith('{')) { try { obj = JSON.parse(c.text) } catch { obj = null } }
+    c.text = obj && typeof obj === 'object' ? JSON.stringify({ nameClash: notice, ...obj }, null, 2) : `${notice}\n\n${c.text}`
+  }
+  return res
+}
+async function dispatchTool(req) {
   const { name, arguments: args = {} } = req.params
   try {
+    // Taken out of the room for a name another participant had first (bug 6, watchName in joinRoom):
+    // say so, rather than auto-resuming into the same clash or answering "not in a room".
+    if (!session && clashRefusal && name !== 'hive_join' && name !== 'hive_leave') return text(clashRefusal)
     // AUTO-RESUME: the MCP host may restart this server process at any time, which
     // wipes the in-memory session and silently kicks the agent out of its room. If a
     // persisted session exists for this cwd, transparently rejoin before any tool runs —
