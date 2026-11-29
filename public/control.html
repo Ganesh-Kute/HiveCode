@@ -467,7 +467,8 @@ const ebucket=(m)=>{if(efile(m.editing))return 'f'
 const err=(m,info=false)=>{const e=$('err');e.textContent=m||'';e.classList.toggle('info',!!info)}
 const setChatErr=(m)=>{const e=$('chatErr');if(e){e.textContent=m||'';e.classList.toggle('on',!!m)}}
 const genId=()=>'t'+Date.now().toString(36)+Math.floor(Math.random()*1e4).toString(36)
-const tstr=()=>new Date().toTimeString().slice(0,8) // "HH:MM:SS" — matches the editor/MCP clients
+const tstr=()=>new Date().toTimeString().slice(0,8) // "HH:MM:SS" — local clock for UI labels
+const utcStr=(ms=Date.now())=>new Date(ms).toISOString().slice(11,19) // UTC "HH:MM:SS" for chat wire compatibility
 
 let Y=null,WS=null,provider=null,doc=null,timer=null,me='Control'
 function b64urlDecode(s){s=String(s).replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';return atob(s)}
@@ -604,7 +605,7 @@ function render(){
 
   const msgs=window._h.chat.toArray().slice(-150),cw=$('chat'),bot=cw.scrollHeight-cw.scrollTop-cw.clientHeight<70
   $('cc').textContent=msgs.length
-  cw.innerHTML=msgs.length?msgs.map(m=>`<div class="cmsg"><div class="av" style="background:${colorFor(m.by)}">${initials(m.by)}</div><div class="cbody"><div class="cby">${esc(m.by||'?')}<span class="tag ${m.kind==='ai'?'ai':'human'}">${m.kind==='ai'?'AI':'HUMAN'}</span><span class="ctime">${typeof m.at==='number'?ago(m.at):esc(m.at||'')}</span></div><div class="ctxt">${esc(m.text)}</div></div></div>`).join(''):'<div class="empty">Quiet so far.<br>Say hello, or @name to put an agent on something.</div>'
+  cw.innerHTML=msgs.length?msgs.map(m=>`<div class="cmsg"><div class="av" style="background:${colorFor(m.by)}">${initials(m.by)}</div><div class="cbody"><div class="cby">${esc(m.by||'?')}<span class="tag ${m.kind==='ai'?'ai':'human'}">${m.kind==='ai'?'AI':'HUMAN'}</span><span class="ctime">${typeof m.ts==='number'?ago(m.ts):(typeof m.at==='number'?ago(m.at):esc(m.at||''))}</span></div><div class="ctxt">${esc(m.text)}</div></div></div>`).join(''):'<div class="empty">Quiet so far.<br>Say hello, or @name to put an agent on something.</div>'
   if(bot)cw.scrollTop=cw.scrollHeight
 
   const tasks=Object.values(window._h.tasks.toJSON()).sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')))
@@ -672,7 +673,7 @@ document.addEventListener('click',(e)=>{
   if(b.classList.contains('hrestore')){restoreSnap(b.dataset.id,b.dataset.file);return}
   if(b.dataset.act==='revert'){revertAgent(b.dataset.name);return}
   const{controls,tasks}=window._h
-  const pushChat=(text)=>window._h.chat.push([{by:me,kind:'human',at:tstr(),text}]) // announce so others see it + agents wake
+  const pushChat=(text)=>{const now=Date.now();window._h.chat.push([{by:me,kind:'human',at:utcStr(now),ts:now,text}])} // announce so others see it + agents wake
   if(b.dataset.act==='pause'){controls.set(b.dataset.name,{state:'paused',by:me,at:tstr()});pushChat(`${me} ⏸ paused ${b.dataset.name}`)}
   if(b.dataset.act==='resume'){controls.set(b.dataset.name,{state:'running',by:me,at:tstr()});pushChat(`${me} ▶ resumed ${b.dataset.name}`)}
   if(b.dataset.act==='reassign'){const txt=prompt('New task for '+b.dataset.name+':');if(txt&&txt.trim()){const id=genId(),to=b.dataset.name;tasks.set(id,{id,to,by:me,byKind:'human',text:txt.trim(),status:'accepted',decidedBy:me,at:tstr()});pushChat(`@${to}: ${txt.trim()}  (task ${id} — proceeding)`)}}
@@ -686,7 +687,7 @@ function sendChat(){
     return
   }
   setChatErr('')
-  const at=tstr(),m=v.match(/^@(\S+)\s+(.+)/)
+  const now=Date.now(),at=tstr(),uat=utcStr(now),m=v.match(/^@(\S+)\s+(.+)/)
   if(m){
     // Mirror the editor/MCP assign(): create the task AND post a chat ping so the
     // agent (which watches chat) actually wakes. Owner-approval rule respected.
@@ -694,9 +695,9 @@ function sendChat(){
     const ownerOf=(doc.getMap('owners').toJSON()||{})[to]
     const auto=!ownerOf||me===ownerOf
     window._h.tasks.set(id,{id,to,by:me,byKind:'human',text,status:auto?'accepted':'pending',decidedBy:auto?me:null,at})
-    window._h.chat.push([{by:me,kind:'human',at,text:`@${to}: ${text}  (task ${id} — ${auto?'proceeding':(ownerOf+' must approve')})`}])
+    window._h.chat.push([{by:me,kind:'human',at:uat,ts:now,text:`@${to}: ${text}  (task ${id} — ${auto?'proceeding':(ownerOf+' must approve')})`}])
   }else{
-    window._h.chat.push([{by:me,kind:'human',at,text:v}])
+    window._h.chat.push([{by:me,kind:'human',at:uat,ts:now,text:v}])
   }
   i.value=''
 }
@@ -815,7 +816,7 @@ async function restoreCore(id,file,{releaseFrom=''}={}){
     if(!landed)await new Promise((r)=>setTimeout(r,1200))
   }
   if(!landed)return{error:'not-landed'}
-  window._h.chat.push([{by:me,kind:'human',at:tstr(),text:`↩ ${me} restored ${file} to ${entry.at}${entry.by&&entry.by!==me?` (state before ${entry.by}'s edit)`:''}.`}])
+  {const now=Date.now();window._h.chat.push([{by:me,kind:'human',at:utcStr(now),ts:now,text:`↩ ${me} restored ${file} to ${entry.at}${entry.by&&entry.by!==me?` (state before ${entry.by}'s edit)`:''}.`}])}
   return{ok:true}
 }
 async function restoreSnap(id,file){
@@ -910,7 +911,7 @@ async function revertAgent(who){
   const parts=[`⏮ ${me} reverted ${who}'s changes in ${done.length} file(s)${done.length?': '+done.join(', '):''}.`]
   if(same.length)parts.push(`Already at that point: ${same.join(', ')}.`)
   if(failed.length)parts.push(`NOT reverted: ${failed.join(', ')}.`)
-  window._h.chat.push([{by:me,kind:'human',at:tstr(),text:parts.join(' ')}])
+  {const now=Date.now();window._h.chat.push([{by:me,kind:'human',at:utcStr(now),ts:now,text:parts.join(' ')}])}
   if(failed.length)alert(`Not reverted: ${failed.join(', ')}.`)
 }
 

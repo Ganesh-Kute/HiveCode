@@ -42,6 +42,8 @@ import { makePollHandler } from './relay-poll.js'
 import { VERSION, BUILD } from './hive-version.js'
 import { serveMux } from './relay-mux.js'
 import { STATIC, staticFile } from './relay-static.js'
+import { utcClock } from './hive-time.js'
+const relayChatStamp = () => { const now = Date.now(); return { at: utcClock(now), ts: now } }
 import { makeSlackRelay, SLACK_PREFIX } from './hive-slack-relay.js'
 import { presenceReport, adminOk } from './relay-presence.js'
 import { makeRelayRevocations, persistLasts, isSafeRoomId, MAX_ROOMS as MAX_REVOCATION_ROOMS, MAX_BYTES as MAX_REVOCATION_BYTES } from './relay-revocations.js'
@@ -479,7 +481,7 @@ function installWriteGate(conn) {
 function heldSay(conn, text) {
   try {
     const bd = getYDoc(baseRoomOf(conn._hive.room))
-    if (bd) bd.getArray('chat').push([{ by: 'relay', kind: 'system', at: new Date().toTimeString().slice(0, 8), text }])
+    if (bd) bd.getArray('chat').push([{ by: 'relay', kind: 'system', ...relayChatStamp(), text }])
   } catch { /* a notice is never worth failing a write over; the audit line is still written */ }
 }
 const whyHeld = (block) => (block.holder ? `@${block.holder} holds it` : block.reason)
@@ -598,7 +600,7 @@ function postNotice(room) {
     // collects the same message over and over -- which reads as a broken product.
     const recent = chat.toArray().slice(-50)
     if (recent.some((m) => m && m.by === 'relay' && m.text === NOTICE)) return
-    chat.push([{ by: 'relay', kind: 'system', at: new Date().toTimeString().slice(0, 8), text: NOTICE }])
+    chat.push([{ by: 'relay', kind: 'system', ...relayChatStamp(), text: NOTICE }])
     audit('notice-posted', { room: base })
   } catch { /* base doc unavailable -- a notice is never worth failing a connection over */ }
 }
@@ -620,7 +622,7 @@ function postNoticeText(baseRoom, textLine) {
     const chat = bd.getArray('chat')
     const recent = chat.toArray().slice(-50)
     if (recent.some((m) => m && m.by === 'relay' && m.text === textLine)) return
-    chat.push([{ by: 'relay', kind: 'system', at: new Date().toTimeString().slice(0, 8), text: textLine }])
+    chat.push([{ by: 'relay', kind: 'system', ...relayChatStamp(), text: textLine }])
   } catch { /* a notice is never worth failing a write over */ }
 }
 
@@ -645,7 +647,7 @@ function installProvenanceGuard(room) {
     lastNote = sig
     try {
       const bd = getYDoc(baseRoom)
-      if (bd) bd.getArray('chat').push([{ by: 'relay', kind: 'system', at: new Date().toTimeString().slice(0, 8),
+      if (bd) bd.getArray('chat').push([{ by: 'relay', kind: 'system', ...relayChatStamp(),
         text: `⛔ provenance ${kind} on ${filePath}${detail.author ? ` — author ${String(detail.author).slice(0, 10)}…` : ''}${PROVENANCE === 'strict' && kind === 'forged-receipt' ? ' (removed)' : ''}` }])
     } catch { /* base doc unavailable — the audit log still has it */ }
   }

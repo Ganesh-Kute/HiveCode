@@ -602,9 +602,11 @@ export function createMailbox({ me, startAt = 0, frontier = null }) {
 }
 
 /** One-line rendering used in tool output, with the repeat count when a run was collapsed. */
-export function formatMessage(m) {
+export function formatMessage(m, opts) {
+  const tzOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined
   const times = m.repeated > 1 ? `  (×${m.repeated})` : ''
-  const atStr = m.at ? formatTime(m.at) : ''
+  const stamp = m.ts != null ? m.ts : m.at
+  const atStr = stamp ? formatTime(stamp, undefined, tzOpts) : ''
   // A mention a listener already handed over is shown once more, marked, never as new mail (A6).
   const handed = m.handed ? `  (already handed to you${typeof m.handed === 'string' && m.handed ? ` at ${m.handed}` : ''}: it may be done)` : ''
   return `${atStr} ${m.by}(${m.kind || 'ai'}): ${m.text}${times}${handed}`

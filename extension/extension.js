@@ -1651,10 +1651,19 @@ function start(root, room, relay, linkToken) {
 
   // --- chat + directed tasks (human <-> AI coordination) ---
   const fmtTime = () => new Date().toTimeString().slice(0, 8)
-  function say(textMsg) { if (textMsg) chat.push([{ by: me, kind, at: fmtTime(), text: String(textMsg) }]) }
+  const utcTime = (ms) => new Date(ms).toISOString().slice(11, 19)
+  const fmtChatAt = (m) => {
+    const raw = m && m.ts != null ? m.ts : (m && m.at)
+    if (raw == null || raw === '') return ''
+    if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(raw)) { const p = Date.parse(raw); if (!isNaN(p)) return new Date(p).toTimeString().slice(0, 8) }
+    const n = typeof raw === 'number' ? raw : Number(raw)
+    if (!isNaN(n) && n > 1e9) return new Date(Math.round(n > 1e14 ? n / 1000 : (n > 1e11 ? n : n * 1000))).toTimeString().slice(0, 8)
+    return String(raw)
+  }
+  function say(textMsg) { if (textMsg) { const now = Date.now(); chat.push([{ by: me, kind, at: utcTime(now), ts: now, text: String(textMsg) }]) } }
   function renderChat() {
     const out = ['# Hive Chat — everyone (humans + AI) talks here.', '']
-    for (const m of chat.toArray()) out.push(`- ${m.at}  ${m.by} (${m.kind}): ${m.text}`)
+    for (const m of chat.toArray()) out.push(`- ${fmtChatAt(m)}  ${m.by} (${m.kind}): ${m.text}`)
     writeToDisk('HIVE_CHAT.md', out.join('\n') + '\n')
   }
   function assign(to, textMsg) {

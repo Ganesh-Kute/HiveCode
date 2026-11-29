@@ -57,7 +57,7 @@ import * as RH from './hive-relay-health.js' // HIV-P13; the ONLY producer of th
 import { checkRelay, currentRelayFor } from './hive-privacy.js' // HIV-P20; which relay is this, and did anybody choose it
 import { newSecrets, describeSecret } from './hive-secrets.js' // a credential inside a file is held here, not sent to the room
 import * as OB from './hive-obligations.js'
-import { formatTime } from './hive-time.js'
+import { formatTime, utcClock } from './hive-time.js'
 import { spawnSync } from 'child_process' // git, asked once: which old top-level copies it tracks (gitTrackedAmong)
 
 // Wire-format/protocol version. Bump when a change makes clients incompatible
@@ -4019,7 +4019,8 @@ export function startSync({ relay = 'ws://localhost:1234', room = 'default', dir
   // to see what others are doing and APPENDS via say() (or `node hive-say.js`).
   function say(text) {
     if (!text) return
-    chat.push([{ by: name, kind, at: fmtTime(), text: String(text) }])
+    const now = Date.now()
+    chat.push([{ by: name, kind, at: utcClock(now), ts: now, text: String(text) }])
   }
   // ONE LINE PER EVENT, NOT ONE PER OBSERVER (0.14.4, C5). Most system lines are said by whoever
   // caused them (a task, a review, a revert): one poster by nature. But an OBSERVED event -- a conflict
@@ -4088,7 +4089,7 @@ export function startSync({ relay = 'ws://localhost:1234', room = 'default', dir
       '# and announce what you are about to do (e.g. "taking auth.js: add login").',
       '',
     ]
-    for (const m of chat.toArray()) out.push(`- ${formatTime(m.at)}  ${m.by} (${m.kind}): ${m.text}`)
+    for (const m of chat.toArray()) out.push(`- ${formatTime(m.ts ?? m.at)}  ${m.by} (${m.kind}): ${m.text}`)
     writeToDisk(CHAT_FILE, out.join('\n') + '\n')
   }
   // Hand the room's history to the memory add-on, when present, whenever it changes, so this ROOM has a memory: an

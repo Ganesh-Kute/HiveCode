@@ -54,6 +54,7 @@
 // descriptions of one thing, only one of which is ever checked against reality.
 import { mentionedNames, mentionsAll } from './hive-mailbox.js'
 import { covers, makeFrontier } from './hive-seen.js'
+import { formatTime } from './hive-time.js'
 
 export const READ = 'READ'
 export const UNREAD = 'UNREAD'
@@ -247,6 +248,7 @@ export function receipts({ chat, ids = null, cursors, me, present = () => true, 
     if (!named.length) continue
     out.push({
       at: m.at,
+      ...(m.ts != null ? { ts: m.ts } : {}),
       text: String(m.text || '').slice(0, 120),
       to: named.map((n) => stateFor({ cursors, name: n, index: i, id: ids ? ids[i] : null, present: present(n), connected })),
     })
@@ -257,8 +259,11 @@ export function receipts({ chat, ids = null, cursors, me, present = () => true, 
 const MARK = { [READ]: '✓', [HANDED]: '↪', [UNREAD]: '…', [UNKNOWN]: '?', [UNREACHABLE]: '✗' }
 
 /** One line per message. The marks make a column a human can scan; the words carry the meaning. */
-export function describe(r) {
-  return `${r.at}  ${r.to.map((s) => `${MARK[s.state] || '?'} ${s.name}=${s.state}`).join('  ')}  "${r.text}"`
+export function describe(r, opts) {
+  const tzOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined
+  const raw = r.ts != null ? r.ts : r.at
+  const stamp = raw != null ? formatTime(raw, undefined, tzOpts) : ''
+  return `${stamp}  ${r.to.map((s) => `${MARK[s.state] || '?'} ${s.name}=${s.state}`).join('  ')}  "${r.text}"`
 }
 
 /**
