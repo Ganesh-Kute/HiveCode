@@ -40,7 +40,7 @@ import { transportFor, unreachedReason, proxyFor } from './hive-transport.js'
 import { checkRelay, currentRelayFor, controlUrl, PUBLIC_DEFAULT_RELAY } from './hive-privacy.js'
 import { newPersonalRoom, saveRoomKey, loadRoomKey, resolveRoomToken, saveRoomToken, main as roomKeyMain } from './hive-room-key.js'
 import { isSecuredRoom } from './token.js'
-import { createMailbox, formatMessage, mentionsName, mentionedNames, mentionsAll, unansweredFor, priorityOf, ambientDigest, validateMemberName, collapseRepeats, findClosestKnown, isDirectAddress } from './hive-mailbox.js'
+import { createMailbox, formatMessage, mentionsName, mentionedNames, mentionsAll, allInProse, unansweredFor, priorityOf, ambientDigest, validateMemberName, collapseRepeats, findClosestKnown, isDirectAddress } from './hive-mailbox.js'
 import { INSTRUCTIONS, joinCard, REACH_BY_WAIT, HIVE_DIR } from './hive-instructions.js'
 import { makeBusy, isBusy, describeRecipient } from './hive-busy.js'
 import * as ACT from './hive-activity.js'   // HIV-P11; key MUST be 'activity'
@@ -1318,6 +1318,12 @@ async function dispatch(req) {
         }
         const notes = uniqueCandidates.map(describeRecipientLiveness).filter(Boolean)
         const to = mentionsAll(body) ? 'the whole room (@all)' : addressed.map((n) => '@' + n).join(', ')
+        // Bug 11: a bare @all in the prose is still the broadcast (it is sent and cannot be taken
+        // back), so the one useful thing left is to tell the sender now, before it happens again.
+        if (allInProse(body)) {
+          notes.push('⚠ This went to the whole room: the text has a bare @all after its opening mentions, and a bare @all is the broadcast. ' +
+            'To write about it without waking everyone, put it in backticks (`@all`).')
+        }
         // NEEDS REPLY. A question is recorded, not just spoken. One obligation per agent named.
         // HIV-P6: If the room knows nobody will answer, DO NOT record a debt.
         //   1. Absent names: warned immediately, ZERO obligations opened.

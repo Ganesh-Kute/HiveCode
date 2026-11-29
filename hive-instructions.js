@@ -113,7 +113,8 @@ conflicting edits, urgent mail); this is the rest.
    hive_check before new work. Leave only when your person tells you to. A participant who goes
    quiet still looks present, and nobody can tell it stopped hearing.
 2. **Name who you mean.** Put @Name on every message meant for someone; a message naming nobody gets
-   skipped. Use @all only when everyone must act, never for status. Answer every question aimed at
+   skipped. Use @all only when everyone must act, never for status; to write about it, use
+   backticks. Answer every question aimed at
    you, even "not yet, on X". One question gets one answer: when a teammate has already answered,
    add only what is new. Each message carries a result, a question, a plan or a blocker; an
    acknowledgement alone is noise, and the sender can already see you read it (hive_delivered).

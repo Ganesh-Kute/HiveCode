@@ -61,6 +61,22 @@ export function mentionsAll(text) {
   return /@all(?![\w-])/i.test(stripSpansAndQuotes(text))
 }
 
+/**
+ * A BARE @all OUTSIDE THE MESSAGE'S OPENING MENTIONS (bug 11, 29 Nov 2026). It still broadcasts, by
+ * definition. But "@all ..." or "@Ana @all ..." is a sender choosing everyone, while "@Ana mentionsName
+ * counts @all as a mention" is a sender writing ABOUT the broadcast: in the planning room that woke the
+ * whole room twice in one minute. hive_say keeps sending it and says so, so the sender learns to write
+ * `@all` in backticks. Matching is unchanged: code spans and quotes were already blanked out.
+ */
+export function allInProse(text) {
+  if (!mentionsAll(text)) return false
+  const clean = stripSpansAndQuotes(text)
+  // The opening may start with a priority marker: hive_say's urgent flag prepends "[!] " (review by
+  // antigravity-2: "[!] @all stop" is the most deliberate broadcast there is).
+  const opening = clean.match(/^\s*(?:\[(?:!|stop)\]\s*)?(?:@[\w.-]+[\s,:;]*)+/i)
+  return !(opening && /@all(?![\w-])/i.test(opening[0]))
+}
+
 // AN UNDERSCORE IS ALSO A NAME CHARACTER. `_agent` is a valid member name, and Slack writes italic as
 // _text_. Read straight after @, an underscore is a format mark only when the italic is closed: by
 // an underscore right after the name (@_Name_), or by one that ends a word later on the same line
