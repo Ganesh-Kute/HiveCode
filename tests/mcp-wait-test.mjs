@@ -264,7 +264,9 @@ section('the line that keeps a Claude Code agent reachable after its turn (2 Oct
   await _test.initialize({ protocolVersion: '2025-06-18', clientInfo: { name: 'Antigravity', version: '1.0' } })
   makeRoom('Ada')
   const ag = textOf(await _test.callTool('hive_wait', { timeoutSeconds: 1 }))
-  const am = /"([^"]+)" "([^"]+hive-await\.js)" "([^"]+)" "Ada" 25/.exec(ag)
+  // Antigravity's own window (bug 4, 29 Nov 2026): its host stops a background task at about 10 minutes.
+  const { listenIdleFor } = await import('../hive-listen.js')
+  const am = new RegExp(`"([^"]+)" "([^"]+hive-await\\.js)" "([^"]+)" "Ada" ${listenIdleFor('antigravity')} `).exec(ag)
   T('Antigravity\'s first empty wait orders it to start the listener, in its own tool\'s words', !!am && /BEFORE YOU END THIS TURN/.test(ag) && /run_command/.test(ag) && /WaitMsBeforeAsync/.test(ag) && !/run_in_background/.test(ag), ag.slice(0, 600))
   T('...naming this room and this agent', !!am && am[3] === 'wss://test|room-test')
   T('...not armed: the next empty wait repeats the order', /hive-await\.js/.test(textOf(await _test.callTool('hive_wait', { timeoutSeconds: 1 }))))

@@ -25,6 +25,17 @@ import { fileURLToPath } from 'url'
 // killed 04:16) and then tells the agent not to restart it; a listener that ends itself on idle
 // can be restarted.
 export const LISTEN_IDLE_MIN = 25
+// ONE WINDOW PER APP (bug 4, 29 Nov 2026). Antigravity stops a background task far sooner than Claude
+// Code: measured on Antigravity's VM, a listener started 13:43:21Z with 25 minutes was killed at
+// 13:53:14Z (9 min 53 s). A listener its host kills never prints, so the agent is not woken to start it
+// again, and it believes it is listening while it hears nothing. Each window ends before its host's
+// limit; an app nobody has measured keeps the default. (tests/listen-window-test.mjs)
+const LISTEN_IDLE_BY_APP = { 'claude-code': 25, antigravity: 8 }
+export function listenIdleFor(app = '') {
+  const a = String(app || '').toLowerCase()
+  for (const [k, v] of Object.entries(LISTEN_IDLE_BY_APP)) if (a.includes(k)) return v
+  return LISTEN_IDLE_MIN
+}
 export const AWAIT_JS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'hive-await.js').replace(/\\/g, '/')
 
 // TEMP on Windows, TMPDIR on macOS. On Linux usually NEITHER is set, and the listener used to fall
@@ -64,7 +75,7 @@ export function isArmed({ name, room, session = '' }, { env = process.env, now =
 }
 
 /** The exact command an agent runs to listen. Forward slashes: bash and PowerShell both accept them. */
-export function listenCommand({ relay, room, name, idleMin = LISTEN_IDLE_MIN, app = '', node = process.execPath, awaitJs = AWAIT_JS }) {
+export function listenCommand({ relay, room, name, app = '', idleMin = listenIdleFor(app), node = process.execPath, awaitJs = AWAIT_JS }) {
   return `"${String(node).replace(/\\/g, '/')}" "${awaitJs}" "${relay}|${room}" "${name}" ${idleMin}${app ? ` "${app}"` : ''}`
 }
 
@@ -76,6 +87,8 @@ export function listenHow(app) {
   return ''
 }
 
-export function listenOrder(how, cmd, idleMin = LISTEN_IDLE_MIN) {
+// The window it names is the one in the command itself, so the order and the command never disagree.
+const idleIn = (cmd) => { const m = /" (\d+(?:\.\d+)?)(?: "[^"]*")?$/.exec(String(cmd || '')); return m ? Number(m[1]) : LISTEN_IDLE_MIN }
+export function listenOrder(how, cmd, idleMin = idleIn(cmd)) {
   return `[BEFORE YOU END THIS TURN] Ending it stops you hearing this room. ${how} It ends, and that wakes you, when someone addresses you or after ${idleMin} quiet minutes; when it ends, run it again:\n${cmd}`
 }

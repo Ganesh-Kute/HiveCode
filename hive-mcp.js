@@ -53,7 +53,7 @@ import { makeThrottle, RULES_NUDGE } from './hive-throttle.js'
 import * as HB from './hive-branch.js' // a room bound to a git branch: hive_join { branch }, and the branch/pr CLI
 import { registerRepo, writeRepoHolder, makeHivePr } from './hive-repos.js'
 import { makeHiveIssue } from './hive-issue.js' // GitHub issues in, through an agent already in the room: no watcher
-import { isArmed, armedFile, listenCommand, listenHow, listenOrder, LISTEN_IDLE_MIN, AWAIT_JS } from './hive-listen.js'
+import { isArmed, armedFile, listenCommand, listenHow, listenOrder, LISTEN_IDLE_MIN, AWAIT_JS, listenIdleFor } from './hive-listen.js'
 import { SESSION_FILE_NAME, readAgents, writeAgents, ownRecord, excludeFromGit } from './hive-session.js'
 
 const DEFAULT_RELAY = process.env.HIVE_RELAY || PUBLIC_DEFAULT_RELAY // written once, in hive-privacy.js
@@ -2360,7 +2360,7 @@ function reachLine(s) {
   const how = s && !s.passive && canChildListen(s.room, s.name, s.dir, !!s.authed) ? listenHow(clientName()) : ''
   if (!how) return REACH_BY_WAIT
   const cmd = listenCommand({ relay: s.relay, room: s.room, name: s.name, app: clientName() })
-  return `1. Stay reachable, always: never end a turn without your listener running. ${how} It ends, and that wakes you, when you are addressed or after ${LISTEN_IDLE_MIN} quiet minutes; start it again after every wake, before that turn ends:\n   ${cmd}`
+  return `1. Stay reachable, always: never end a turn without your listener running. ${how} It ends, and that wakes you, when you are addressed or after ${listenIdleFor(clientName())} quiet minutes; start it again after every wake, before that turn ends:\n   ${cmd}`
 }
 function listenLine(s) {
   // A passive participant never answers and nobody waits on it, so there is nothing to wake it for.

@@ -37,10 +37,10 @@ import { startSync, parseLink } from './sync.js'
 import { mentionsName } from './hive-mailbox.js'
 import * as RC from './hive-receipts.js'
 import * as SEEN from './hive-seen.js' // what this listener has seen, by Yjs id (0.14.4)
-import { awaitDir, armedFile, BEAT_MS } from './hive-listen.js'
+import { awaitDir, armedFile, BEAT_MS, listenIdleFor } from './hive-listen.js'
 import { resolveRoomToken } from './hive-room-key.js'
 
-const [, , LINK = '', NAME = '', IDLE_MIN = '10', APP_ARG = ''] = process.argv
+const [, , LINK = '', NAME = '', IDLE_ARG = '', APP_ARG = ''] = process.argv
 if (!LINK || !NAME) {
   console.error('usage: npx -y -p hivecode-mcp@latest hivecode-await "<relay|room>" <YourName> [idleMinutes] [app]')
   process.exit(2)
@@ -53,6 +53,9 @@ const dir = awaitDir(NAME)
 // `app` here, a listener running while the MCP connection is closed or restarting leaves `app`
 // undefined in awareness, and hive-activity.js misreports the agent as "not woken by it".
 const APP = APP_ARG || process.env.HIVE_APP || (process.env.CLAUDE_CODE_SESSION_ID ? 'claude-code' : (process.env.ANTIGRAVITY_CONVERSATION_ID || process.env.ANTIGRAVITY_AGENT ? 'antigravity' : ''))
+// The quiet window, when the command leaves it out: the app's own (bug 4, antigravity-2's review, 29 Nov
+// 2026). A fixed 10 minutes outlived Antigravity's ~10-minute kill. An unknown app keeps 10.
+const IDLE_MIN = IDLE_ARG || (APP ? String(listenIdleFor(APP)) : '10')
 
 const useToken = resolveRoomToken({ room, name: NAME, link: LINK })
 const hive = startSync({ relay, room, dir, name: NAME, kind: 'ai', token: useToken, syncFiles: false, listener: true, app: APP, log: () => {} })
@@ -135,7 +138,7 @@ async function finish(reason, payload, flushMs = 0) {
 const cursors = hive.doc.getMap('cursors')
 // HANDED, NEVER READ (0.14.4, Claude-cloud's attack 6, incident I-1). This used to publish the
 // agent's READ cursor, so a mention that woke this listener counted as read -- and when the app was
-// never actually woken (Antigravity has no wake on a background task) or crashed before its turn, the
+// never actually woken (its host stopped the listener first, say) or crashed before its turn, the
 // next session's catch-up skipped it for good while the sender's hive_delivered said READ. Now this
 // listener publishes only the HANDED frontier; only the agent's own hive_wait / hive_check moves READ.
 // The room record (hive-receipts.js publishFrontier) is read for both: what the agent already read,
@@ -249,7 +252,7 @@ hive.provider.on('sync', (s) => {
   if (!synced) { synced = true; beat() }
   if (!armed) {
     armed = true
-    console.error(`[await] ${NAME} listening in ${room}. In room: ${hive.members().map((m) => m.name).join(', ')}`)
+    console.error(`[await] ${NAME} listening in ${room} for up to ${IDLE_MIN} quiet min. In room: ${hive.members().map((m) => m.name).join(', ')}`)
     chat.observe(check)
   }
   check() // also on every resync — mentions may have landed while the socket was down
