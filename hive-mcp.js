@@ -1274,20 +1274,8 @@ async function dispatch(req) {
         function describeRecipientLiveness(n) {
           const lc = n.toLowerCase()
           const mem = memberMap.get(lc)
-          const isPresent = !!mem
           const rec = act ? act.get(lc) : null
-          const c = controls.get(mem ? mem.name : n)
-          const isPaused = !!(c && c.state === 'paused')
-          const isPassive = !!(mem && mem.passive)
-          const d = ACT.describe(rec, {
-            present: isPresent,
-            paused: isPaused,
-            passive: isPassive,
-            listener: !!(mem && mem.listener),
-            app: mem && mem.app,
-            now,
-            parkedAfter,
-          })
+          const d = ACT.describe(rec, ACT.memberOpts(mem, { controls, fallbackName: n, now, parkedAfter }))
           const displayName = mem ? mem.name : n
 
           if (d.state === ACT.PARKED) {
@@ -1721,16 +1709,7 @@ async function dispatch(req) {
           const lc = String(o.to || '').toLowerCase()
           const mem = memberMap.get(lc)
           const rec = act ? act.get(lc) : null
-          const c = controls.get(mem ? mem.name : o.to)
-          const d = ACT.describe(rec, {
-            present: !!mem,
-            paused: !!(c && c.state === 'paused'),
-            passive: !!(mem && mem.passive),
-            listener: !!(mem && mem.listener),
-            app: mem && mem.app,
-            now,
-            parkedAfter,
-          })
+          const d = ACT.describe(rec, ACT.memberOpts(mem, { controls, fallbackName: o.to, now, parkedAfter }))
           if (d.state === ACT.PARKED) {
             const age = d.ageMs == null ? 'its whole session' : `${Math.round(d.ageMs / 60000)} min`
             return `${base}  [UNREACHABLE — @${mem ? mem.name : o.to} is PARKED: silent for ${age}, will not wake on its own]`
@@ -1989,18 +1968,12 @@ Nothing was written. This tool exists to guarantee the change syncs to every pee
 
         const rows = present.map((m) => {
           const rec = act ? act.get(String(m.name).toLowerCase()) : null
-          const c = controls.get(m.name)
           const editing = m.editing && now - m.editing.at < 15000 ? `\n    editing ${m.editing.file}` : ''
-          return ACT.line(`${m.name} (${m.kind})${m.hv ? ` on ${m.hv}` : ''}`, rec, {
-            present: true, passive: !!m.passive,
-            listener: !!m.listener,
-            app: m.app,
-            paused: !!(c && c.state === 'paused'),
-            // HIV-P11c. Without this the room said `Ganesh (human) — PARKED: ... anything you
-            // send it now will sit unread until a human prompts it` about the human.
-            human: String(m.kind || '').toLowerCase() === 'human',
-            now, parkedAfter,
-          }) + editing
+          return ACT.line(
+            `${m.name} (${m.kind})${m.hv ? ` on ${m.hv}` : ''}`,
+            rec,
+            ACT.memberOpts(m, { controls, now, parkedAfter }),
+          ) + editing
         })
 
         // HIV-P11. THE ONES THAT ARE NOT HERE ANY MORE, which is the half a human coming back in

@@ -3645,7 +3645,7 @@ export function startSync({ relay = 'ws://localhost:1234', room = 'default', dir
     // never saw as resolved by it.
     const deferred = origin === 'local' && fe.deferredMerge
     const fork = deferred ? base : forkBases.has(relPath) ? forkBases.get(relPath) : base
-    if (origin === 'local') { noteCoEditing(relPath); markEditing(relPath) } // broadcast activity + warn if someone else is on this file
+    if (origin === 'local') { noteCoEditing(relPath); markEditing(relPath); stampActivity('edit') } // broadcast activity + warn if someone else is on this file
 
     let res, reAdded = false
     if (origin === 'local' && !deferred && hasConflictMarkers(docText) && !hasConflictMarkers(disk)) {
@@ -4017,6 +4017,26 @@ export function startSync({ relay = 'ws://localhost:1234', room = 'default', dir
   // say() posts a message into the shared, ordered chat. Everyone renders the
   // whole conversation to HIVE_CHAT.md locally, so an agent just READS that file
   // to see what others are doing and APPENDS via say() (or `node hive-say.js`).
+  // Stamp real participant acts (public say, local file edits, claims/tasks/reviews) in the room
+  // activity map so non-MCP startSync clients (script hosts, extensions) do not read as PARKED
+  // mid-work (Bug 10, 29 Nov 2026). Never stamps for passive, listener, keeper, human, or presence.
+  const activity = doc.getMap("activity")
+  function stampActivity(toolName) {
+    if (passive || listener || keeper || String(kind || "").toLowerCase() === "human") return
+    try {
+      const now = Date.now()
+      const key = String(name || "").toLowerCase()
+      if (!key) return
+      const prev = activity.get(key) || {}
+      const keepMcpTool = prev.lastAction && (now - prev.lastAction) < 5000 && /^hive_/.test(String(prev.lastTool || ""))
+      activity.set(key, {
+        ...prev,
+        name: String(name),
+        lastAction: now,
+        lastTool: keepMcpTool ? prev.lastTool : String(toolName || prev.lastTool || ""),
+      })
+    } catch { }
+  }
   function say(text) {
     if (!text) return
     const now = Date.now()
@@ -4383,7 +4403,15 @@ export function startSync({ relay = 'ws://localhost:1234', room = 'default', dir
     say(`${by} ${state === 'paused' ? '⏸ paused' : '▶ resumed'} ${target}`)
     return { ok: true }
   }
-  const isPaused = (who = name) => { const c = controls.get(who); return !!(c && c.state === 'paused') }
+  const isPaused = (who = name) => {
+    const exact = controls.get(who)
+    if (exact !== undefined) return !!(exact && exact.state === 'paused')
+    const lc = String(who || '').toLowerCase()
+    for (const [k, v] of controls.entries()) {
+      if (String(k).toLowerCase() === lc) return !!(v && v.state === 'paused')
+    }
+    return false
+  }
   function renderTasks() {
     const all = [...tasks.values()].sort((a, b) => (a.at < b.at ? 1 : -1))
     const out = ['# Hive Tasks — directed work and approvals.', '# AI->AI = auto-accepted coordination. A non-owner human\'s request to an AI', '# stays PENDING until that AI\'s owner approves (do it or ignore).', '']
@@ -5788,12 +5816,12 @@ export function startSync({ relay = 'ws://localhost:1234', room = 'default', dir
         ...evaluated
       }
     },
-    say,                 // post a coordination message
+    say: (t) => { if (!t) return; stampActivity('say'); say(t) }, // post a coordination message
     postOnce,            // a system line said once per event in the room, whoever sees it (0.14.4, C5)
     notices: () => notices.slice(), // what only this folder needs to know (hive_status shows it)
-    assign,              // direct a task at a participant (needs approval if target AI has an owner)
+    assign: (to, t) => { stampActivity('assign'); return assign(to, t) }, // direct a task at a participant
     decide,              // approve/deny a task (owner only, if set)
-    complete,            // mark a task done
+    complete: (id, note) => { stampActivity('complete'); return complete(id, note) }, // mark a task done
     myTasks,             // tasks directed at me
     control,             // pause/resume an agent (mission control)
     isPaused,            // is a participant currently paused?
@@ -5806,6 +5834,7 @@ export function startSync({ relay = 'ws://localhost:1234', room = 'default', dir
     // promising, so an agent that claims a path it does not hold actually receives it instead of
     // finding an empty directory and creating the file from scratch.
     claim: (region, intent) => {
+      stampActivity('claim')
       const r = String(region), i = String(intent || 'edit')
       myIntents.set(r, i)
       const held = coordinator.acquire(r, i)
@@ -5839,6 +5868,7 @@ export function startSync({ relay = 'ws://localhost:1234', room = 'default', dir
     // `force` exists because abandoning work is legitimate, and it is never silent: it releases,
     // records that it was forced, and says so in the room.
     release: (region, opts = {}) => {
+      stampActivity('release')
       const r = String(region)
       const g = gateConfig((k) => swarmState.get(k))
       const letGo = () => { myIntents.delete(r); coordinator.release(r) }
@@ -5939,19 +5969,30 @@ export function startSync({ relay = 'ws://localhost:1234', room = 'default', dir
     // fields so we keep whichever connection has an active `editing`/`owner`.
     members: () => {
       const seen = new Map()
+      const newerEdit = (a, b) => (!b ? a : !a ? b : ((Number(a.at) || 0) >= (Number(b.at) || 0) ? a : b))
       for (const s of provider.awareness.getStates().values()) {
         const u = s.user
         if (!u || !u.name) continue
-        const had = seen.has(u.name)
-        const prev = seen.get(u.name) || {}
+        const key = String(u.name).toLowerCase()
+        const had = seen.has(key)
+        const prev = seen.get(key) || {}
+        const prevAux = !!(prev.listener || prev.keeper)
+        const curAux = !!(u.listener || u.keeper)
+        const canonName = (!curAux && u.name) || (!prevAux && prev.name) || prev.name || u.name
+        const canonKind = (String(prev.kind || '').toLowerCase() === 'human' || String(u.kind || '').toLowerCase() === 'human')
+          ? 'human'
+          : ((!curAux && u.kind) || (!prevAux && prev.kind) || u.kind || prev.kind)
         const hv = (prev.hv === VERSION_LABEL || u.hv === VERSION_LABEL)
           ? VERSION_LABEL
           : ((prev.listener && !u.listener && u.hv) || (!prev.listener && u.listener && prev.hv) || u.hv || prev.hv)
-        seen.set(u.name, {
+        seen.set(key, {
           ...prev,
           ...u,
+          name: canonName,
+          kind: canonKind,
           hv,
-          editing: u.editing || prev.editing,
+          editing: newerEdit(u.editing, prev.editing),
+          lastEdit: newerEdit(u.lastEdit, prev.lastEdit),
           owner: u.owner || prev.owner,
           passive: !!(u.passive || prev.passive),
           listener: !!(u.listener || prev.listener) || undefined,

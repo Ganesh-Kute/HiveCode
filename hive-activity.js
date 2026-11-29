@@ -327,6 +327,39 @@ export function prune(store, { now = Date.now() } = {}) {
   return n
 }
 
+/** Case-insensitive lookup in the human controls map (exact match first). */
+export function findControl(controls, name) {
+  if (!controls || !name) return null
+  const exact = typeof controls.get === "function" ? controls.get(name) : undefined
+  if (exact !== undefined) return exact
+  const key = lc(name)
+  if (typeof controls.entries === "function") {
+    for (const [k, v] of controls.entries()) {
+      if (lc(k) === key) return v
+    }
+  }
+  return null
+}
+
+/**
+ * Single source of truth for the options hive_members, hive_say, and hive_owed pass to
+ * describe()/line() (Bug 10, 29 Nov 2026). Previously hive_members passed human:true while
+ * hive_say and hive_owed omitted it, and controls was read with exact casing.
+ */
+export function memberOpts(mem, { controls = null, fallbackName = "", now = Date.now(), parkedAfter = DEFAULT_PARKED_AFTER_MS } = {}) {
+  const c = findControl(controls, (mem && mem.name) || fallbackName)
+  return {
+    present: !!mem,
+    paused: !!(c && c.state === "paused"),
+    passive: !!(mem && mem.passive),
+    listener: !!(mem && mem.listener),
+    app: mem && mem.app,
+    human: !!(mem && lc(mem.kind) === "human"),
+    now,
+    parkedAfter,
+  }
+}
+
 /** Every stored row, newest action first. */
 export function all(store) {
   if (!store) return []
