@@ -650,7 +650,34 @@ was not written. Fix the relay and call hive_join again.`
 function mixedLine(members, me, label) {
   const diff = (members || []).filter((m) => m && m.name && m.name !== me && String(m.kind || '').toLowerCase() !== 'human' && m.hv && m.hv !== label)
   if (!diff.length) return ''
-  return `\n⚠ MIXED BUILDS: ${diff.map((m) => `${m.name} runs ${m.hv}`).join(', ')}; you run ${label}. Two builds in one room can lose file content: tell your person, so everyone runs the same build.`
+  const releaseOf = (v) => String(v || '').split('+')[0]
+  const commitOf = (v) => { const i = String(v || '').indexOf('+'); return i >= 0 ? String(v).slice(i + 1) : '' }
+  const parts = (r) => String(r || '').split('.').map((x) => parseInt(x, 10) || 0)
+  const cmpRel = (a, b) => {
+    const x = parts(a), y = parts(b)
+    for (let k = 0; k < Math.max(x.length, y.length); k++) {
+      const d = (x[k] || 0) - (y[k] || 0)
+      if (d) return d
+    }
+    return 0
+  }
+  const allLabels = [label, ...diff.map((m) => String(m.hv))]
+  const releases = [...new Set(allLabels.map(releaseOf))]
+  const head = `\n⚠ MIXED BUILDS: ${diff.map((m) => `${m.name} runs ${m.hv}`).join(', ')}; you run ${label}. Two builds in one room can lose file content:`
+  if (releases.length > 1) {
+    const newest = [...releases].sort(cmpRel).pop()
+    const behind = []
+    if (releaseOf(label) !== newest) behind.push(`you (${label})`)
+    for (const m of diff) if (releaseOf(m.hv) !== newest) behind.push(`${m.name} (${m.hv})`)
+    return `${head} tell your person to align everyone on the room's newest release (${newest}) — on each older setup (${behind.join(', ')}) run "npx -y hivecode-mcp@${newest} setup" and restart the agent app.`
+  }
+  const rel = releases[0]
+  const commits = [...new Set(allLabels.map(commitOf).filter(Boolean))]
+  const hasPublished = allLabels.some((v) => !commitOf(v))
+  if (hasPublished && commits.length) {
+    return `${head} same release (${rel}), different sources (published npm release vs git commit ${commits.join(', ')}). Tell your person to align everyone either on the published release by running "npx -y hivecode-mcp@${rel} setup" (then restart the agent app) or on git commit ${commits[0]} ("git checkout ${commits[0]}" in Hivecode, then restart the MCP server).`
+  }
+  return `${head} same release (${rel}), different git commits (${commits.join(' vs ')}). Tell your person to align everyone on one commit (e.g. "git checkout ${commits[0]}" in Hivecode, then restart the MCP server) or on the published release with "npx -y hivecode-mcp@${rel} setup" (then restart the agent app).`
 }
 
 // Connected-or-not without status()'s file counts, which stat every file in the room. Falls back

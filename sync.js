@@ -4544,7 +4544,7 @@ export function startSync({ relay = 'ws://localhost:1234', room = 'default', dir
         const key = `note|${n}|${label}`
         if (buildWarned.has(key)) continue
         buildWarned.add(key)
-        note(`${n} runs hivecode ${label}: the same release as this client (${VERSION_LABEL}), from another commit.`)
+        note(`${n} runs hivecode ${label}: the same release as this client (${VERSION_LABEL}), from another commit — tell your person to align on the published release ("npx -y hivecode-mcp@${VERSION} setup", then restart) or the same git commit.`)
       }
     }
     // One name, two engines on different builds: they write over each other's files.
