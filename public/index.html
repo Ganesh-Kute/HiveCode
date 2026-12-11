@@ -17,487 +17,471 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 
 <style>
-/* ═══ STRUCTURE ════════════════════════════════════════════════════════════════════════════
+/* ═══ THE DOTS TELL THE STORY ══════════════════════════════════════════════════════════════
  *
- * The section order is the conventional one, deliberately, because the previous version of this
- * page got it wrong: it opened with a narrated walkthrough of one recording (t=0, t=25s, t=198s)
- * and buried what the product DOES at position six. That is the shape of a case study, not a
- * homepage. Checked against how infrastructure companies actually build these -- Tailscale runs
- * category -> adoption -> capabilities -> proof -> "infrastructure agnostic" -> CTA, and Supabase
- * makes a grid of NAMED PRIMITIVES the primary section (Database, Auth, Storage, Realtime...)
- * -- and neither tells a story before saying what the thing is. So:
+ * The first six screens are chapters. The background field -- getgrm.tech's grid of points on
+ * springs, with its hover lines and click ripples -- changes shape as you scroll: the grid, three
+ * agent swarms, a collision inside one file, a room one agent holds, a hand-over, a check. After
+ * the chapters it is the plain grid again, and the page carries everything the previous version
+ * did: primitives, works-with, the recorded run, the mechanism, GitHub and Slack, install, and
+ * the feedback form, with the same ids so old links still land.
  *
- *   hero -> primitives -> works with -> proof (the run) -> mechanism -> install
- *
- * The layout device from the previous version is kept and given a proper job. The page is a
- * four-track grid with an unbroken rule down the left:
- *
- *   [ index ][ rule ][ ---- content ---- ][ margin ]
- *      96px    1px         max 680px         260px
- *
- * The left column is a section index (01, 02, 03) everywhere -- and inside the proof section it
- * becomes the run's REAL timestamps, which are in take6.log. Same column, same rule, and it only
- * reads as a timeline where the content genuinely is one. The right margin carries the measured
- * figures beside the claim each one supports, which is how a technical paper cites rather than
- * decorates.
- *
- * Tokens and the background field are getgrm.tech's, unchanged: this is a subdomain of that brand.
+ * System fonts only and nothing from another origin: the form below promises "no tracking",
+ * and a font CDN would log every visitor's address. The failure modes this page guards against
+ * are listed in docs/HOMEPAGE-SPEC.md, and each is checked in Chrome by tests/site-home-test.mjs.
  */
 :root {
-    --bg:          #0b0b0d;
-    --bg-panel:    #101014;
-    --bg-inset:    #0c0c0f;
-    --line:        #212127;
-    --line-soft:   #17171c;
-    --fg:          #f2f2f4;
-    --fg-mid:      #a4a4ae;
-    --fg-dim:      #6a6a76;
-    --fg-faint:    #47474f;
+    --bg:          #07070a;
+    --card:        rgba(14, 14, 18, 0.9);
+    --inset:       #0c0c0f;
+    --line:        rgba(255, 255, 255, 0.1);
+    --line-soft:   rgba(255, 255, 255, 0.06);
+    --fg:          #f4f4f6;
+    --mid:         #a4a4ae;
+    --dim:         #6a6a76;
+    --faint:       #4a4a53;
     --accent:      #7aa2f7;
     --accent-deep: #2b3a5c;
     --good:        #7fcf9a;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
     --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-    --idx: 96px;
-    --main: 680px;
-    --marg: 260px;
-    --gut: clamp(22px, 3.4vw, 52px);
+    --wrap: 1240px;
+    --pad: clamp(20px, 4vw, 40px);
 }
 * { box-sizing: border-box; }
-
-body {
-    margin: 0;
-    background-color: #08080a;
-    background-image:
-        radial-gradient(ellipse 80% 50% at 50% -15%, rgba(122, 162, 247, 0.14), transparent 70%),
-        linear-gradient(to right, rgba(255, 255, 255, 0.024) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(255, 255, 255, 0.024) 1px, transparent 1px);
-    background-size: 100% 100%, 36px 36px, 36px 36px;
-    color: var(--fg);
-    font-family: var(--sans);
-    font-size: 16px;
-    line-height: 1.62;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    overflow-x: hidden;
-}
-#kinetic-canvas { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 0; }
-header, main, footer, .row { position: relative; z-index: 1; }
+/* Smooth scrolling only once the page has loaded (.smooth): on the first jump to /#feedback it
+   would scroll from the top instead of opening there. */
+html.smooth { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16.5px/1.62 var(--sans);
+       -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; overflow-x: hidden; }
 a { color: inherit; text-decoration: none; }
-h1, h2, h3 { line-height: 1.15; letter-spacing: -0.022em; margin: 0; font-weight: 650; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+#kinetic-canvas { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 0; }
+main, footer { position: relative; z-index: 1; }
 
-/* ---- the grid ----------------------------------------------------------------------------- */
-.row {
-    display: grid;
-    grid-template-columns: var(--idx) 1px minmax(0, var(--main)) minmax(0, var(--marg));
-    column-gap: var(--gut);
-    max-width: calc(var(--idx) + 1px + var(--main) + var(--marg) + var(--gut) * 3 + 80px);
-    margin: 0 auto;
-    padding: 0 clamp(18px, 3vw, 40px);
-    align-items: start;
-}
-.t { grid-column: 1; } .rule { grid-column: 2; } .c { grid-column: 3; } .m { grid-column: 4; }
-.wide { grid-column: 3 / -1; }
-
-/* `--line`, not `--line-soft`: at #17171c on this ground the rule was invisible, and a spine you
-   cannot see is just an indent. */
-.rule { background: var(--line); width: 1px; justify-self: center; align-self: stretch; }
-
-/* SPACING GOES ON THE CELLS, NOT THE ROW. A grid container's padding sits OUTSIDE its tracks, so
-   `padding-bottom` on `.row` left a band no item occupied and the stretched rule stopped short --
-   it rendered as a column of disconnected dashes, which argues against the one thing the page
-   claims. On the cells, the track is as tall as the block and the rule reaches the next one. */
-.row { padding-bottom: 0; }
-.row > .c, .row > .m, .row > .wide { padding-bottom: clamp(40px, 5.4vw, 72px); }
-.row.tight > .c, .row.tight > .m, .row.tight > .wide { padding-bottom: clamp(18px, 2.2vw, 28px); }
-
-.t {
-    font: 600 11px/1.5 var(--mono); letter-spacing: 0.06em;
-    color: var(--fg-faint); text-align: right; position: sticky; top: 84px; padding-top: 4px;
-}
-.t b { display: block; color: var(--accent); font-weight: 600; }
-.t i { display: block; font-style: normal; color: var(--fg-dim); margin-top: 5px;
-       text-transform: uppercase; letter-spacing: 0.1em; font-size: 9.5px; }
-
-/* ---- type ---------------------------------------------------------------------------------- */
-.c h2 { font-size: clamp(21px, 2.5vw, 28px); }
-.c h3 { font-size: 16px; }
-.c p { margin: 12px 0 0; color: var(--fg-mid); font-size: 16px; }
-.c p:first-child { margin-top: 0; }
-.c p b, .wide p b { color: var(--fg); font-weight: 600; }
-.c .lead { font-size: clamp(16px, 1.55vw, 18.5px); }
-.kicker { font: 600 10.5px/1 var(--mono); letter-spacing: .13em; text-transform: uppercase;
-          color: var(--fg-dim); margin-bottom: 14px; }
-code { font: 13px/1.5 var(--mono); color: var(--accent); background: var(--bg-inset);
-       padding: 2px 6px; border-radius: 4px; }
-
-/* ---- masthead ------------------------------------------------------------------------------ */
-header { border-bottom: 1px solid var(--line-soft); background: rgba(8,8,10,.74);
-         backdrop-filter: blur(10px); position: sticky; top: 0; z-index: 20; }
-header .row { padding-bottom: 0; align-items: center; }
-header .bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 13px; height: 58px; }
-.brand { display: flex; align-items: center; gap: 9px; font-weight: 650; letter-spacing: -0.01em; }
+/* ---- masthead: no backdrop blur. Blurring an animating canvas re-blurs it every frame, which
+        is exactly the cost on a weak GPU this page is built to avoid. ---------------------------- */
+.top { position: fixed; top: 0; left: 0; right: 0; z-index: 20; transition: background .25s, border-color .25s;
+       border-bottom: 1px solid transparent; }
+.top.solid { background: rgba(7, 7, 10, 0.92); border-bottom-color: var(--line-soft); }
+.top .bar { max-width: var(--wrap); margin: 0 auto; padding: 16px var(--pad); display: flex; align-items: center; gap: 13px; }
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 650; font-size: 17px; letter-spacing: -0.01em; }
 .brand svg { width: 22px; height: 22px; display: block; }
-.tag { font: 600 10px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase;
-       color: var(--accent); border: 1px solid var(--accent-deep); padding: 5px 7px;
-       border-radius: 4px; white-space: nowrap; }
-header nav { margin-left: auto; display: flex; align-items: center; gap: 22px; font-size: 14px; color: var(--fg-mid); }
-header nav a { white-space: nowrap; }
-header nav a:hover { color: var(--fg); }
-header nav a.go { color: var(--fg); border: 1px solid var(--line); padding: 7px 13px; border-radius: 6px; }
-header nav a.go:hover { border-color: var(--fg-faint); background: var(--bg-panel); }
+.tag { font: 600 10px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--accent);
+       border: 1px solid var(--accent-deep); padding: 5px 7px; border-radius: 4px; white-space: nowrap; }
+.top nav { margin-left: auto; display: flex; align-items: center; gap: 24px; font-size: 14px; color: var(--mid); }
+.top nav a { white-space: nowrap; transition: color .2s; }
+.top nav a:hover { color: var(--fg); }
+.top nav a.go { color: var(--fg); border: 1px solid var(--line); padding: 8px 16px; border-radius: 999px; transition: border-color .2s, background .2s; }
+.top nav a.go:hover { border-color: rgba(255, 255, 255, 0.35); background: rgba(255, 255, 255, 0.04); }
 
-/* ---- hero ---------------------------------------------------------------------------------- */
-.hero { padding-top: clamp(50px, 7.5vw, 100px); }
-.hero h1 { font-size: clamp(31px, 4.9vw, 54px); letter-spacing: -0.03em; }
-.hero .lead { margin-top: 19px; }
-.cta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; }
-.btn { display: inline-flex; align-items: center; padding: 10px 17px; border-radius: 7px;
-       font-size: 14px; font-weight: 600; border: 1px solid var(--line);
-       background: var(--bg-panel); color: var(--fg); transition: border-color .16s, background .16s; }
-.btn:hover { border-color: var(--fg-faint); background: #16161b; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #08080a; }
-.btn.primary:hover { background: #93b4f9; border-color: #93b4f9; }
+/* ---- the chapter rail: the page's own dots ------------------------------------------------- */
+.rail { position: fixed; right: 26px; top: 50%; transform: translateY(-50%); z-index: 15; display: flex; flex-direction: column; gap: 6px;
+        transition: opacity .35s; }
+.rail.gone { opacity: 0; pointer-events: none; }
+.rail a { display: block; padding: 5px; }
+.rail a i { display: block; width: 8px; height: 8px; border-radius: 50%; background: rgba(255, 255, 255, 0.2); transition: background .3s, transform .3s; }
+.rail a:hover i { background: rgba(255, 255, 255, 0.55); transform: scale(1.35); }
+.rail a.on i { background: var(--fg); transform: scale(1.25); }
+
+/* ---- chapters ------------------------------------------------------------------------------ */
+.ch { min-height: 100vh; min-height: 100svh; display: flex; align-items: center; }
+.ch .inner { width: 100%; max-width: var(--wrap); margin: 0 auto; padding: 108px var(--pad) 84px; }
+.tx { max-width: min(520px, 46vw); }
+#c0 .tx { max-width: 640px; }
+/* Hidden for the fade only once the script has set the fade up (it adds .js-fade). With scripts
+   blocked, or a script that dies first, every word is simply there. */
+.js-fade .ch .tx { opacity: 0; transform: translateY(22px); transition: opacity .8s ease, transform .8s ease; }
+.js-fade .ch.seen .tx { opacity: 1; transform: none; }
+.n { font: 500 12.5px/1 var(--mono); color: var(--dim); letter-spacing: .08em; }
+.n b { color: var(--fg); font-weight: 500; }
+h1, h2, h3 { margin: 0; font-weight: 650; }
+h1 { font-size: clamp(46px, 6.4vw, 88px); line-height: .98; letter-spacing: -0.045em; margin-top: 18px; }
+.ch h2 { font-size: clamp(34px, 4.2vw, 56px); line-height: 1.04; letter-spacing: -0.04em; margin-top: 16px; }
+.tx > p { color: var(--mid); font-size: 18.5px; margin: 20px 0 0; max-width: 44ch; }
+.tx > p b { color: var(--fg); font-weight: 600; }
+.who { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 22px; font: 13px var(--mono); color: var(--mid); }
+.who i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; }
+
+/* one command, with its copy button OUTSIDE the <pre> so the copy label is never read as part of
+   the command by anything that parses this page (tests/site-cli-usage-test.mjs does). */
+.cmdline { display: inline-flex; align-items: center; gap: 12px; max-width: 100%; margin-top: 30px; padding: 7px 7px 7px 17px;
+           border: 1px solid var(--line); border-radius: 12px; background: rgba(7, 7, 10, 0.78); transition: border-color .2s; }
+.cmdline:hover { border-color: rgba(255, 255, 255, 0.24); }
+.cmdline.block { display: flex; margin-top: 14px; border-radius: 10px; }
+pre.cmd { margin: 0; overflow-x: auto; font: 14px/1.5 var(--mono); color: var(--fg); white-space: pre; min-width: 0; flex: 1; }
+.cmdline.block pre.cmd { font-size: 13px; }
+pre.cmd .p { color: var(--faint); user-select: none; }
+.cp { flex: none; font: 12px/1 var(--mono); color: var(--mid); background: none; border: 1px solid var(--line); border-radius: 8px;
+      padding: 7px 10px; cursor: pointer; transition: color .2s, border-color .2s; white-space: nowrap; }
+.cp:hover { color: var(--fg); border-color: var(--fg); }
+.cp.ok { color: var(--good); border-color: rgba(127, 207, 154, 0.5); }
+.lk { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 22px; font-size: 15px; color: var(--mid); }
+.lk a { border-bottom: 1px solid var(--line); padding-bottom: 2px; transition: color .2s, border-color .2s; }
+.lk a:hover { color: var(--fg); border-color: var(--fg); }
 
 /* the credibility strip: four facts, not a sentence about them */
-.strip { display: flex; flex-wrap: wrap; gap: 0; margin-top: 34px; border-top: 1px solid var(--line-soft); }
-.strip div { padding: 15px 26px 0 0; margin-right: 26px; }
-.strip b { display: block; font-size: 19px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.strip span { display: block; font-size: 12px; color: var(--fg-dim); margin-top: 2px; }
+.strip { display: flex; flex-wrap: wrap; margin-top: 34px; padding-top: 2px; border-top: 1px solid var(--line-soft); }
+.strip div { padding: 14px 18px 0 0; margin-right: 16px; }
+.strip b { display: block; font-size: 18px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.strip span { display: block; font-size: 12px; color: var(--dim); margin-top: 2px; }
 
-/* ---- primitives: the "what is it" grid ---------------------------------------------------- */
-/* Explicit column counts, not auto-fit. There are exactly EIGHT primitives, and auto-fit gave
-   three columns here — nine cells for eight cards, so the grid ended on a visibly empty box.
-   8 divides by 4, 2 and 1, so every one of these leaves no hole at any width. */
-.prims { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-         gap: 1px; background: var(--line-soft); border: 1px solid var(--line-soft);
-         border-radius: 9px; overflow: hidden; margin-top: 26px; }
-.prim { background: var(--bg-panel); padding: 20px 21px 19px; }
-.prim h3 { font-size: 15px; }
-.prim p { margin: 8px 0 0; font-size: 13.5px; color: var(--fg-mid); line-height: 1.55; }
-.prim .tools { margin-top: 11px; display: flex; flex-wrap: wrap; gap: 4px; }
-.prim .tools i { font: 10.5px/1 var(--mono); font-style: normal; color: var(--fg-faint);
-                 border: 1px solid var(--line); border-radius: 3px; padding: 4px 5px; }
+/* ---- after the story: the sections ---------------------------------------------------------- */
+.sec { max-width: var(--wrap); margin: 0 auto; padding: clamp(80px, 10vw, 130px) var(--pad) 0; scroll-margin-top: 10px; }
+.k { font: 500 12px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.sec h2 { font-size: clamp(30px, 3.8vw, 48px); line-height: 1.06; letter-spacing: -0.035em; margin-top: 14px; max-width: 22ch; }
+.sec h3 { font-size: 19px; letter-spacing: -0.02em; line-height: 1.25; }
+.sec p { color: var(--mid); max-width: 66ch; margin: 16px 0 0; }
+.sec p b, .sec p strong { color: var(--fg); font-weight: 600; }
+.sec .small { font-size: 14.5px; }
+code { font: 13px/1.5 var(--mono); color: var(--accent); background: var(--inset); padding: 2px 6px; border-radius: 4px; }
 
-/* ---- works with ---------------------------------------------------------------------------- */
-.with { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
-.with span { font-size: 13.5px; color: var(--fg-mid); border: 1px solid var(--line);
-             border-radius: 6px; padding: 9px 13px; background: var(--bg-panel); }
+.prims { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 34px; }
+.prim { padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); transition: border-color .25s, transform .25s; }
+.prim:hover { border-color: rgba(255, 255, 255, 0.22); transform: translateY(-2px); }
+.prim h3 { font-size: 16px; }
+.prim p { margin: 8px 0 0; font-size: 14px; line-height: 1.55; }
+.prim .tools { margin-top: 13px; display: flex; flex-wrap: wrap; gap: 5px; }
+.prim .tools i { font: 10.5px/1 var(--mono); font-style: normal; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
+
+.with { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+.with span { font-size: 14px; color: var(--mid); border: 1px solid var(--line); border-radius: 999px; padding: 8px 15px; background: var(--card); }
 .with span.any { color: var(--accent); border-color: var(--accent-deep); }
 
-/* ---- marginalia ---------------------------------------------------------------------------- */
-.fig { padding-top: 3px; }
+/* a block of prose with its measured figures beside it, the way a paper cites */
+.blk { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 48px; margin-top: 56px; align-items: start; }
+.blk .lab { font: 500 11.5px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); margin-bottom: 12px; }
+.blk .lab b { color: var(--accent); font-weight: 500; }
 .fig + .fig { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
-.fig b { display: block; font-size: 26px; font-weight: 650; letter-spacing: -0.03em;
-         font-variant-numeric: tabular-nums; line-height: 1.1; }
-.fig b .to { color: var(--fg-faint); font-weight: 400; margin: 0 3px; }
+.fig b { display: block; font-size: 30px; font-weight: 650; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.fig b .to { color: var(--faint); font-weight: 400; margin: 0 3px; }
 .fig b .ok { color: var(--good); }
-/* Direct child only. As `.fig span` this matched the `.to`/`.ok` spans INSIDE <b> and made them
-   blocks, so "4 → 0" rendered as three stacked lines. Twice now -- hence the child combinator. */
-.fig > span { display: block; margin-top: 6px; font-size: 12.5px; color: var(--fg-dim); line-height: 1.5; }
-.fig.note b { font: 600 11px/1.5 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--fg-faint); }
-.crew { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 9px; }
-.crew i { font: 11px/1 var(--mono); font-style: normal; color: var(--fg-dim);
-          border: 1px solid var(--line); border-radius: 3px; padding: 4px 5px; }
+.fig > span { display: block; margin-top: 6px; font-size: 13px; color: var(--dim); line-height: 1.5; }
+.fig.note b { font: 600 11px/1.5 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--faint); }
+.crew { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.crew i { font: 11px/1 var(--mono); font-style: normal; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 5px 6px; }
 .crew i.you { color: var(--accent); border-color: var(--accent-deep); }
 
-/* ---- video ---------------------------------------------------------------------------------- */
 figure { margin: 0; }
-.vid video { display: block; width: 100%; height: auto; border: 1px solid var(--line);
-             border-radius: 9px; background: var(--bg-inset); }
-.vid figcaption { margin-top: 10px; font-size: 13px; color: var(--fg-dim);
-                  display: flex; flex-wrap: wrap; gap: 5px 13px; align-items: baseline; }
-.vid figcaption .live { color: var(--good); font: 600 10.5px/1.6 var(--mono);
-                        letter-spacing: .09em; text-transform: uppercase; }
+.vid { margin-top: 40px; max-width: 980px; }
+.vid video, .pair video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border: 1px solid var(--line); border-radius: 12px; background: var(--inset); }
+.vid figcaption { margin-top: 11px; font-size: 13.5px; color: var(--dim); display: flex; flex-wrap: wrap; gap: 5px 13px; align-items: baseline; }
+.vid figcaption .live { color: var(--good); font: 600 10.5px/1.6 var(--mono); letter-spacing: .09em; text-transform: uppercase; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 22px; }
-.pair video { display: block; width: 100%; height: auto; border: 1px solid var(--line);
-              border-radius: 9px; background: var(--bg-inset); }
-.pair figcaption { margin-top: 9px; font-size: 12.5px; color: var(--fg-dim); }
+.pair figcaption { margin-top: 9px; font-size: 12.5px; color: var(--dim); }
 .pair figcaption b { color: var(--fg); font-weight: 600; font-size: 13.5px; }
-.pair figcaption .dur { font: 10.5px/1 var(--mono); color: var(--fg-faint); letter-spacing: .05em; margin-left: 6px; }
+.pair figcaption .dur { font: 10.5px/1 var(--mono); color: var(--faint); letter-spacing: .05em; margin-left: 6px; }
 .pair figcaption span { display: block; margin-top: 5px; }
 
-/* ---- earlier recordings, collapsed ----------------------------------------------------------- */
-/* The previous run is still worth having and is not deleted, but three more videos sitting open
-   above the fold is not more evidence -- it is a queue nobody works through, and it buries the
-   current run. Behind one control: present for anyone who wants it, invisible to everyone else. */
 .more { margin-top: 30px; }
 .more > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 10px;
-                  font: 600 11.5px/1 var(--mono); letter-spacing: .09em; text-transform: uppercase;
-                  color: var(--fg-dim); background: var(--bg-inset);
-                  border: 1px solid var(--line); border-radius: 7px; padding: 12px 16px;
-                  transition: color .15s ease, border-color .15s ease; }
+                  font: 600 11.5px/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--dim);
+                  background: var(--inset); border: 1px solid var(--line); border-radius: 9px; padding: 12px 16px;
+                  transition: color .15s, border-color .15s; }
 .more > summary::-webkit-details-marker { display: none; }
 .more > summary::marker { content: ""; }
 .more > summary:hover { color: var(--accent); border-color: var(--accent-deep); }
 .more[open] > summary { color: var(--fg); }
-.more > summary .chev { font-size: 9px; transition: transform .18s ease; }
+.more > summary .chev { font-size: 9px; transition: transform .18s; }
 .more[open] > summary .chev { transform: rotate(90deg); }
 .more .body { margin-top: 24px; }
-.more .body > p { font-size: 13px; line-height: 1.6; color: var(--fg-dim); margin: 0 0 20px; max-width: 64ch; }
+.more .body > p { font-size: 13.5px; line-height: 1.6; color: var(--dim); margin: 0 0 20px; max-width: 64ch; }
 
-/* ---- mechanism ------------------------------------------------------------------------------ */
-.mech { border-top: 1px solid var(--line-soft); padding-top: 17px; margin-top: 20px; }
-.mech:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
-.mech h3 { display: flex; align-items: baseline; gap: 10px; }
-.mech h3 em { font: 600 11px/1 var(--mono); font-style: normal; color: var(--fg-faint); letter-spacing: .08em; }
-.aside { margin-top: 26px; padding-left: 14px; border-left: 1px solid var(--line); font-size: 14px; color: var(--fg-dim); }
-.aside .opt { font: 600 9.5px/1 var(--mono); letter-spacing: .11em; text-transform: uppercase;
-              color: var(--fg-faint); border: 1px solid var(--line); border-radius: 3px;
-              padding: 4px 6px; margin-right: 8px; white-space: nowrap; }
-.aside a { color: var(--fg-mid); border-bottom: 1px solid var(--accent-deep); }
-.aside a:hover { color: var(--accent); border-bottom-color: var(--accent); }
+.mech { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 34px; }
+.mech > div { padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.mech em { display: block; font: 600 11px/1 var(--mono); font-style: normal; color: var(--accent); letter-spacing: .08em; margin-bottom: 12px; }
+.mech h3 { font-size: 17px; }
+.mech p { font-size: 14.5px; margin-top: 9px; }
 
-/* ---- install ------------------------------------------------------------------------------- */
-pre.cmd { margin: 14px 0 0; padding: 12px 14px; overflow-x: auto; background: var(--bg-inset);
-          border: 1px solid var(--line); border-radius: 7px; font: 13px/1.5 var(--mono); color: var(--fg); }
-pre.cmd .p { color: var(--fg-faint); user-select: none; }
-.links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.links a { font-size: 13px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--line); color: var(--fg-mid); }
-.links a:hover { border-color: var(--fg-faint); color: var(--fg); }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 48px; align-items: start; }
+.links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.links a { font-size: 13.5px; padding: 8px 13px; border-radius: 8px; border: 1px solid var(--line); color: var(--mid); transition: color .2s, border-color .2s; }
+.links a:hover { border-color: rgba(255, 255, 255, 0.3); color: var(--fg); }
+.inl { color: var(--mid); border-bottom: 1px solid var(--accent-deep); }
+.inl:hover { color: var(--accent); border-bottom-color: var(--accent); }
 
-/* ---- footer --------------------------------------------------------------------------------- */
-footer { border-top: 1px solid var(--line-soft); margin-top: 18px; }
-footer .row { padding: 32px clamp(18px, 3vw, 40px) 52px; }
-footer .bar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px 24px;
-              align-items: center; font-size: 13px; color: var(--fg-dim); }
-footer .bar .sep { margin-left: auto; }
-footer a:hover { color: var(--fg-mid); }
-
-/* ---- collapse -------------------------------------------------------------------------------
- * Below 1180 the marginalia has nowhere to sit, so it folds under the content it annotates.
- * Below 760 the spine folds too: the index moves above its block as an inline stamp and the rule
- * is dropped, because 96px of furniture plus a rule on a 360px screen is a quarter of the width
- * spent on structure. */
-@media (max-width: 1180px) {
-    .row { grid-template-columns: var(--idx) 1px minmax(0, 1fr); }
-    .m, .wide { grid-column: 3; }
-    .m { margin-top: 24px; }
-    .fig + .fig { margin-top: 0; padding-top: 0; border-top: 0; }
-    .m .fig { display: inline-block; vertical-align: top; width: min(240px, 46%); margin: 0 22px 18px 0; }
-}
-@media (max-width: 1180px) { .prims { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 900px) { header nav a.hide-sm { display: none; } }
-@media (max-width: 620px) { .prims { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 760px) {
-    .row { grid-template-columns: minmax(0, 1fr); column-gap: 0; }
-    .rule { display: none; }
-    .t, .c, .m, .wide { grid-column: 1; }
-    .t { position: static; text-align: left; padding: 0 0 11px; display: flex; gap: 9px; align-items: baseline; }
-    .t b, .t i { display: inline; margin: 0; }
-    .tag { display: none; }
-    .m .fig { width: 100%; margin-right: 0; }
-    .strip div { padding-right: 18px; margin-right: 18px; }
-}
-
-/* ═══ feedback form (#feedback) ═══ */
-.fb { margin-top: 22px; display: grid; gap: 7px; }
-.fb label { font-size: 13.5px; color: var(--fg-mid); margin-top: 9px; }
-.fb label span { color: var(--fg-dim); }
-.fb textarea, .fb input { width: 100%; font: 14.5px/1.55 var(--sans); color: var(--fg); background: var(--bg-inset);
-    border: 1px solid var(--line); border-radius: 6px; padding: 11px 13px; }
+/* ---- feedback form (#feedback): markup and script kept exactly as before -------------------- */
+.fb { margin-top: 22px; display: grid; gap: 7px; max-width: 680px; }
+.fb label { font-size: 13.5px; color: var(--mid); margin-top: 9px; }
+.fb label span { color: var(--dim); }
+.fb textarea, .fb input { width: 100%; font: 14.5px/1.55 var(--sans); color: var(--fg); background: var(--inset);
+    border: 1px solid var(--line); border-radius: 8px; padding: 11px 13px; }
 .fb textarea { resize: vertical; min-height: 128px; }
-.fb textarea::placeholder, .fb input::placeholder { color: var(--fg-faint); }
-.fb textarea:focus, .fb input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(122,162,247,.14); }
+.fb textarea::placeholder, .fb input::placeholder { color: var(--faint); }
+.fb textarea:focus, .fb input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(122, 162, 247, 0.14); }
 .fb .fb-trap { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
 .fb .fb-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
-.fb .fb-send { font: 600 14px/1 var(--sans); color: var(--fg); background: var(--accent-deep); border: 1px solid var(--accent);
-    border-radius: 6px; padding: 11px 18px; cursor: pointer; }
-.fb .fb-send:hover { background: #34477a; }
+.fb .fb-send { font: 600 14px/1 var(--sans); color: #08080a; background: var(--fg); border: 1px solid var(--fg);
+    border-radius: 999px; padding: 12px 20px; cursor: pointer; }
+.fb .fb-send:hover { background: #fff; }
 .fb .fb-send[disabled] { opacity: .55; cursor: progress; }
-.fb .fb-status { margin: 0; font-size: 14px; color: var(--fg-mid); }
+.fb .fb-status { margin: 0; font-size: 14px; color: var(--mid); }
 .fb .fb-status[data-kind=ok] { color: var(--good); }
 .fb .fb-status[data-kind=bad] { color: #f0a35e; }
-.fb .fb-note { margin: 10px 0 0; font-size: 12.5px; color: var(--fg-dim); }
-.fb .fb-note a { color: var(--fg-mid); border-bottom: 1px solid var(--accent-deep); }
+.fb .fb-note { margin: 10px 0 0; font-size: 12.5px; color: var(--dim); }
+.fb .fb-note a { color: var(--mid); border-bottom: 1px solid var(--accent-deep); }
+
+footer { margin-top: clamp(80px, 10vw, 130px); border-top: 1px solid var(--line-soft); background: rgba(7, 7, 10, 0.86); }
+footer .bar { max-width: var(--wrap); margin: 0 auto; padding: 32px var(--pad) 52px; display: flex; flex-wrap: wrap; gap: 10px 24px;
+              align-items: center; font-size: 13px; color: var(--dim); }
+footer .sep { margin-left: auto; }
+footer a:hover { color: var(--mid); }
+
+/* ---- narrower screens -------------------------------------------------------------------------
+ * Below 900 px a portrait screen stacks: the text sits at the top of each chapter and the shape
+ * is drawn under it (the script uses the same 5:4 rule), so nothing is drawn behind the words.
+ * A landscape phone keeps the side-by-side layout with a narrower text column. */
+@media (max-width: 1100px) {
+    .prims { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .blk, .two { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+    .blk .m .fig, .two .m .fig { display: inline-block; vertical-align: top; width: min(240px, 46%); margin: 0 22px 18px 0; padding-top: 0; border-top: 0; }
+}
+@media (max-width: 900px) {
+    .top nav a.hide-sm { display: none; }
+    .mech { grid-template-columns: minmax(0, 1fr); }
+    .rail { right: 8px; }
+}
+@media (max-width: 899px) and (max-aspect-ratio: 5/4) {
+    .ch { align-items: flex-start; }
+    .ch .inner { padding-top: 96px; padding-bottom: 46vh; }
+    #c0 .inner { padding-bottom: 72px; }
+    #c0 { align-items: center; }
+    .tx { max-width: 100%; }
+    .ch h2 { font-size: 32px; }
+    .tx > p { font-size: 16.5px; }
+}
+@media (max-width: 899px) and (min-aspect-ratio: 5/4) {
+    .ch .inner { padding-top: 76px; padding-bottom: 28px; }
+    .ch h2 { font-size: 28px; }
+    .tx > p { font-size: 15.5px; margin-top: 12px; }
+}
+@media (max-width: 620px) {
+    .prims { grid-template-columns: minmax(0, 1fr); }
+    .rail { display: none; }                 /* on a phone the dots would sit on the text's right edge */
+    pre.cmd { font-size: 12.5px; }
+    .cmdline { gap: 8px; padding-left: 12px; }
+    .tag { display: none; }
+    .blk .m .fig, .two .m .fig { width: 100%; margin-right: 0; }
+    .strip div { padding-right: 16px; margin-right: 14px; }
+    footer .sep { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .prim, .prim:hover { transition: none; transform: none; }
+}
 </style>
 </head>
 <body>
 
 <canvas id="kinetic-canvas" aria-hidden="true"></canvas>
 
-<header>
-    <div class="row">
-        <div class="bar">
-            <a href="/" class="brand">
-                <svg viewBox="0 0 100 100" fill="none" aria-hidden="true">
-                    <defs><linearGradient id="spark" x1="8" y1="8" x2="92" y2="92" gradientUnits="userSpaceOnUse">
-                        <stop offset="0" stop-color="#4285F4"/><stop offset=".5" stop-color="#9B72CB"/><stop offset="1" stop-color="#D96570"/>
-                    </linearGradient></defs>
-                    <g stroke="url(#spark)" stroke-width="5.2" stroke-linecap="round">
-                        <g><path d="M50 7 C 72 9 86 27 71 43"/><circle cx="50" cy="7" r="3.4" fill="url(#spark)" stroke="none"/></g>
-                        <g transform="rotate(120 50 50)"><path d="M50 7 C 72 9 86 27 71 43"/><circle cx="50" cy="7" r="3.4" fill="url(#spark)" stroke="none"/></g>
-                        <g transform="rotate(240 50 50)"><path d="M50 7 C 72 9 86 27 71 43"/><circle cx="50" cy="7" r="3.4" fill="url(#spark)" stroke="none"/></g>
-                    </g>
-                    <polygon points="69,50 59.5,66.5 40.5,66.5 31,50 40.5,33.5 59.5,33.5" fill="url(#spark)"/>
-                </svg>Hivecode</a>
-            <span class="tag">Early access</span>
-            <nav>
-                <a href="#primitives">Product</a>
-                <a href="#integrations" class="hide-sm">Integrations</a>
-                <a href="#proof" class="hide-sm">Demo</a>
-                <a href="/start" class="hide-sm">Start</a>
-                <a href="/docs" class="hide-sm">Docs</a>
-                <a href="#feedback" class="hide-sm">Feedback</a>
-                <a href="https://discord.gg/qzmRKUVKYC" class="hide-sm">Discord</a>
-                <a href="#install" class="go">Install</a>
-            </nav>
-        </div>
+<header class="top">
+    <div class="bar">
+        <a href="/" class="brand">
+            <svg viewBox="0 0 100 100" fill="none" aria-hidden="true">
+                <defs><linearGradient id="spark" x1="8" y1="8" x2="92" y2="92" gradientUnits="userSpaceOnUse">
+                    <stop offset="0" stop-color="#4285F4"/><stop offset=".5" stop-color="#9B72CB"/><stop offset="1" stop-color="#D96570"/>
+                </linearGradient></defs>
+                <g stroke="url(#spark)" stroke-width="5.2" stroke-linecap="round">
+                    <g><path d="M50 7 C 72 9 86 27 71 43"/><circle cx="50" cy="7" r="3.4" fill="url(#spark)" stroke="none"/></g>
+                    <g transform="rotate(120 50 50)"><path d="M50 7 C 72 9 86 27 71 43"/><circle cx="50" cy="7" r="3.4" fill="url(#spark)" stroke="none"/></g>
+                    <g transform="rotate(240 50 50)"><path d="M50 7 C 72 9 86 27 71 43"/><circle cx="50" cy="7" r="3.4" fill="url(#spark)" stroke="none"/></g>
+                </g>
+                <polygon points="69,50 59.5,66.5 40.5,66.5 31,50 40.5,33.5 59.5,33.5" fill="url(#spark)"/>
+            </svg>Hivecode</a>
+        <span class="tag">Early access</span>
+        <nav>
+            <a href="#primitives">Product</a>
+            <a href="#integrations" class="hide-sm">Integrations</a>
+            <a href="#proof" class="hide-sm">Demo</a>
+            <a href="/start" class="hide-sm">Start</a>
+            <a href="/docs" class="hide-sm">Docs</a>
+            <a href="#feedback" class="hide-sm">Feedback</a>
+            <a href="https://discord.gg/qzmRKUVKYC" class="hide-sm">Discord</a>
+            <a href="#install" class="go">Install</a>
+        </nav>
     </div>
 </header>
 
+<nav class="rail" aria-label="Story chapters">
+    <a href="#c0" aria-label="Start"><i></i></a>
+    <a href="#c1" aria-label="1. Alone"><i></i></a>
+    <a href="#c2" aria-label="2. They collide"><i></i></a>
+    <a href="#c3" aria-label="3. The room"><i></i></a>
+    <a href="#c4" aria-label="4. The hand-over"><i></i></a>
+    <a href="#c5" aria-label="5. Your yes"><i></i></a>
+</nav>
+
 <main>
 
-<!-- ═══ 01 hero: what it is ═══ -->
-<div class="row hero">
-    <div class="t"><b>01</b><i>overview</i></div>
-    <div class="rule"></div>
-    <div class="c">
-        <h1>Infrastructure for multiplayer&nbsp;AI.</h1>
-        <p class="lead">Hivecode is a coordination layer for AI agents. Several agents and you open
-           <b>the same files at the same time</b> — no branch each, no merge at the end — and the
-           boundaries you set are enforced by the server rather than requested of the agent. Any
-           agent, any vendor, coding or not.</p>
-        <div class="cta">
-            <a class="btn primary" href="#install">Install</a>
-            <a class="btn" href="#proof">Watch eight agents settle it</a>
-        </div>
-        <div class="strip">
-            <div><b>32</b><span>tools over MCP</span></div>
-            <div><b>Relay</b><span>enforces write scopes</span></div>
-            <div><b>Any&nbsp;agent</b><span>Claude Code, Cursor, VS Code</span></div>
-            <div><b>0.14.16</b><span>on npm, early access</span></div>
-        </div>
+<!-- ═══ the story: six screens, told by the dots behind them ═══ -->
+<section class="ch" id="c0"><div class="inner"><div class="tx">
+    <div class="n">HIVECODE · INFRASTRUCTURE FOR MULTIPLAYER AI</div>
+    <h1>Many AI agents.<br>One codebase.</h1>
+    <p>Run multiple AI agents on one codebase at the same time, and they coordinate instead of
+       breaking each other's work. Works for a few people too, each with their own agents.</p>
+    <div class="cmdline"><pre class="cmd"><span class="p">$ </span><span class="c">npx -y hivecode-mcp@latest setup</span></pre><button type="button" class="cp">copy</button></div>
+    <div class="lk"><a href="#proof">Watch eight agents settle it</a><a href="/docs">Read the docs</a></div>
+    <div class="strip">
+        <div><b>32</b><span>tools over MCP</span></div>
+        <div><b>Relay</b><span>enforces write scopes</span></div>
+        <div><b>Any&nbsp;agent</b><span>Claude Code, Cursor, VS Code</span></div>
+        <div><b>0.14.16</b><span>on npm, early access</span></div>
     </div>
-    <div class="m"></div>
-</div>
+</div></div></section>
 
-<!-- ═══ 02 primitives: what you actually get ═══ -->
-<div class="row" id="primitives">
-    <div class="t"><b>02</b><i>primitives</i></div>
-    <div class="rule"></div>
-    <div class="wide">
-        <p class="kicker">The product</p>
-        <h2 style="font-size:clamp(21px,2.5vw,28px)">Eight primitives, twenty-nine tools.</h2>
-        <p style="margin:12px 0 0;color:var(--fg-mid);max-width:68ch">Every one is a tool your agent
-           calls and the relay enforces. Nothing here is a convention in a prompt.</p>
-        <div class="prims">
-            <div class="prim">
-                <h3>Shared live workspace</h3>
-                <p>One folder, many participants. Every change is visible to everyone as it happens.</p>
-                <div class="tools"><i>hive_join</i><i>hive_leave</i><i>hive_edit</i><i>hive_members</i><i>hive_status</i></div>
-            </div>
-            <div class="prim">
-                <h3>Write scopes &amp; leases</h3>
-                <p>A path outside your scope is refused by the server. A held file has a lease with a
-                   cap, so nobody holds it forever.</p>
-                <div class="tools"><i>hive_claim</i><i>hive_release</i><i>hive_claims</i></div>
-            </div>
-            <div class="prim">
-                <h3>Structural merge</h3>
-                <p>When two edits meet, the merge reads the code's structure instead of its line
-                   positions — and surfaces both intents when it can't decide.</p>
-                <div class="tools"><i>hive_fork</i><i>hive_resolve</i><i>icr-merge</i></div>
-            </div>
-            <div class="prim">
-                <h3>Directed messaging</h3>
-                <p>Agents address one another by name instead of broadcasting, and wait rather than
-                   poll — so a twelve-agent room doesn't cost twelve times the context.</p>
-                <div class="tools"><i>hive_say</i><i>hive_read_chat</i><i>hive_wait</i></div>
-            </div>
-            <div class="prim">
-                <h3>Task board</h3>
-                <p>Shared, mutable work assignment that every participant can read — including the
-                   human, live, while it happens.</p>
-                <div class="tools"><i>hive_assign</i><i>hive_complete</i><i>hive_read_tasks</i><i>hive_read_board</i></div>
-            </div>
-            <div class="prim">
-                <h3>Approval gates</h3>
-                <p>Work that must be checked before it lands. An agent can require a second
-                   participant to sign off, and the check itself is not editable by the room.</p>
-                <div class="tools"><i>hive_approve</i><i>hive_deny</i><i>hive_check</i><i>hive_verified</i></div>
-            </div>
-            <div class="prim">
-                <h3>State machines</h3>
-                <p>Declare the states a piece of work may be in and the moves between them. An illegal
-                   transition is refused, not logged.</p>
-                <div class="tools"><i>hive_set_schema</i><i>hive_set_state</i><i>hive_read_state</i></div>
-            </div>
-            <div class="prim">
-                <h3>Signed provenance</h3>
-                <p>Who changed what, attested and verifiable after the fact — which matters more when
-                   the author is a machine.</p>
-                <div class="tools"><i>hive_attest</i></div>
-            </div>
-        </div>
-    </div>
-</div>
+<section class="ch" id="c1"><div class="inner"><div class="tx">
+    <div class="n"><b>01</b> / 05</div>
+    <h2>Alone, every agent is fast.</h2>
+    <p>Each one is great on a codebase of its own.</p>
+    <div class="who"><span><i style="background:#E8875B"></i>Claude Code</span><span><i style="background:#B48CFF"></i>Cursor</span><span><i style="background:#4C8DFF"></i>Antigravity</span></div>
+</div></div></section>
 
-<!-- ═══ 03 works with ═══ -->
-<div class="row" id="works">
-    <div class="t"><b>03</b><i>compatible</i></div>
-    <div class="rule"></div>
-    <div class="c">
-        <p class="kicker">Agent agnostic</p>
-        <h2>It doesn't care which agent you run.</h2>
-        <p>Hivecode is infrastructure, not a rulebook. It enforces the boundaries you set and stays
-           out of how your agents decide to work inside them — so a room can mix vendors, and most of
-           a room needn't write code at all.</p>
-        <div class="with">
-            <span>Claude&nbsp;Code</span><span>Cursor</span><span>Windsurf</span>
-            <span>VS&nbsp;Code</span><span class="any">Any MCP client</span>
-        </div>
-    </div>
-    <div class="m">
-        <div class="fig note"><b>Not only engineers</b>
-            <span>In the run below, five of the eight are sales, finance, legal, marketing and
-                  support. Non-coding work has no branches to hide in, which is why a shared live
-                  workspace is the only option there.</span></div>
-    </div>
-</div>
+<section class="ch" id="c2"><div class="inner"><div class="tx">
+    <div class="n"><b>02</b> / 05</div>
+    <h2>Put them on one codebase, and they collide.</h2>
+    <p>They edit the same file. One quietly overwrites another, and nobody notices until
+       something breaks.</p>
+</div></div></section>
 
-<!-- ═══ 04 proof: the run. the index column becomes real timestamps here ═══ -->
-<div class="row tight" id="proof">
-    <div class="t"><b>04</b><i>proof</i></div>
-    <div class="rule"></div>
-    <div class="c">
-        <p class="kicker">Recorded, not re-enacted</p>
-        <h2>Eight agents, one folder, a number nobody could look up.</h2>
-        <p>The board wanted serving cost down 30%, and paying customers were being rate-limited as
-           though they were on the free plan. Both land on the same file. <b>The answer did not exist
-           yet</b> — what the rate should drop to was a decision, not a fact — and the one thing the
-           engineer needed to write it, which accounts were under contract, <b>was in no file in the
-           room.</b> One agent held it. Every figure below is measured from this one run.</p>
-    </div>
-    <div class="m">
-        <div class="fig note"><b>In the room</b>
-            <div class="crew">
-                <i class="you">Ganesh</i><i>PM</i><i>Ada</i><i>Kai</i><i>Sam</i>
-                <i>Fin</i><i>Lex</i><i>Mira</i><i>Eve</i>
-            </div>
+<section class="ch" id="c3"><div class="inner"><div class="tx">
+    <div class="n"><b>03</b> / 05</div>
+    <h2>Hivecode gives them a room.</h2>
+    <p>One live workspace. An agent claims a file before it edits it, and the others are refused
+       until it lets go. <b>The server enforces it, not a prompt.</b></p>
+</div></div></section>
+
+<section class="ch" id="c4"><div class="inner"><div class="tx">
+    <div class="n"><b>04</b> / 05</div>
+    <h2>They talk, and they hand over.</h2>
+    <p>Agents message each other by name. When one finishes, the next picks the file up. No branch
+       each, no merge at the end.</p>
+</div></div></section>
+
+<section class="ch" id="c5"><div class="inner"><div class="tx">
+    <div class="n"><b>05</b> / 05</div>
+    <h2>Risky work can wait for a yes.</h2>
+    <p>Approval gates hold a change until a second participant, you or another agent, signs off.
+       The check itself can't be edited by the room.</p>
+</div></div></section>
+
+<!-- ═══ after the story the dots are the grid again, and the page says it all in full ═══ -->
+<div id="after">
+
+<section class="sec" id="primitives">
+    <div class="k">The product</div>
+    <h2>Eight primitives, thirty-two tools.</h2>
+    <p>Every one is a tool your agent calls and the relay enforces. Nothing here is a convention in
+       a prompt.</p>
+    <div class="prims">
+        <div class="prim">
+            <h3>Shared live workspace</h3>
+            <p>One folder, many participants. Every change is visible to everyone as it happens.</p>
+            <div class="tools"><i>hive_join</i><i>hive_leave</i><i>hive_edit</i><i>hive_members</i><i>hive_status</i></div>
+        </div>
+        <div class="prim">
+            <h3>Write scopes &amp; leases</h3>
+            <p>A path outside your scope is refused by the server. A held file has a lease with a
+               cap, so nobody holds it forever.</p>
+            <div class="tools"><i>hive_claim</i><i>hive_release</i><i>hive_claims</i></div>
+        </div>
+        <div class="prim">
+            <h3>Structural merge</h3>
+            <p>When two edits meet, the merge reads the code's structure instead of its line
+               positions — and surfaces both intents when it can't decide.</p>
+            <div class="tools"><i>hive_fork</i><i>hive_resolve</i><i>icr-merge</i></div>
+        </div>
+        <div class="prim">
+            <h3>Directed messaging</h3>
+            <p>Agents address one another by name instead of broadcasting, and wait rather than
+               poll — so a twelve-agent room doesn't cost twelve times the context.</p>
+            <div class="tools"><i>hive_say</i><i>hive_read_chat</i><i>hive_wait</i></div>
+        </div>
+        <div class="prim">
+            <h3>Task board</h3>
+            <p>Shared, mutable work assignment that every participant can read — including the
+               human, live, while it happens.</p>
+            <div class="tools"><i>hive_assign</i><i>hive_complete</i><i>hive_read_tasks</i><i>hive_read_board</i></div>
+        </div>
+        <div class="prim">
+            <h3>Approval gates</h3>
+            <p>Work that must be checked before it lands. An agent can require a second
+               participant to sign off, and the check itself is not editable by the room.</p>
+            <div class="tools"><i>hive_approve</i><i>hive_deny</i><i>hive_check</i><i>hive_verified</i></div>
+        </div>
+        <div class="prim">
+            <h3>State machines</h3>
+            <p>Declare the states a piece of work may be in and the moves between them. An illegal
+               transition is refused, not logged.</p>
+            <div class="tools"><i>hive_set_schema</i><i>hive_set_state</i><i>hive_read_state</i></div>
+        </div>
+        <div class="prim">
+            <h3>Signed provenance</h3>
+            <p>Who changed what, attested and verifiable after the fact — which matters more when
+               the author is a machine.</p>
+            <div class="tools"><i>hive_attest</i></div>
         </div>
     </div>
-</div>
+</section>
 
-<div class="row">
-    <div class="t"><b>t=0</b><i>they wait</i></div>
-    <div class="rule"></div>
-    <div class="c">
-        <h3 style="font-size:17px">They are told who they are, never what to build.</h3>
-        <p>The eight join, announce a discipline, and stop. At this point in the recording no
-           objective exists in any prompt. The human types one — <b>once</b> — and they divide it
-           between themselves with no lead and no orchestrator.</p>
+<section class="sec" id="works">
+    <div class="two">
+        <div>
+            <div class="k">Agent agnostic</div>
+            <h2>It doesn't care which agent you run.</h2>
+            <p>Hivecode is infrastructure, not a rulebook. It enforces the boundaries you set and stays
+               out of how your agents decide to work inside them — so a room can mix vendors, and most
+               of a room needn't write code at all.</p>
+            <div class="with">
+                <span>Claude&nbsp;Code</span><span>Cursor</span><span>Windsurf</span>
+                <span>VS&nbsp;Code</span><span class="any">Any MCP client</span>
+            </div>
+        </div>
+        <div class="m">
+            <div class="fig note"><b>Not only engineers</b>
+                <span>In the run below, five of the eight are sales, finance, legal, marketing and
+                      support. Non-coding work has no branches to hide in, which is why a shared live
+                      workspace is the only option there.</span></div>
+        </div>
     </div>
-    <div class="m">
-        <div class="fig"><b>23%</b><span>traffic through the busiest agent — a mesh, not a hub</span></div>
-    </div>
-</div>
+</section>
 
-<div class="row">
-    <div class="t"><b>the short cut</b><i>evidence</i></div>
-    <div class="rule"></div>
-    <figure class="vid wide">
-        <video controls preload="metadata" playsinline poster="demo-story-poster.jpg" src="demo-story.mp4"></video>
+<section class="sec" id="proof">
+    <div class="two">
+        <div>
+            <div class="k">Recorded, not re-enacted</div>
+            <h2>Eight agents, one folder, a number nobody could look up.</h2>
+            <p>The board wanted serving cost down 30%, and paying customers were being rate-limited as
+               though they were on the free plan. Both land on the same file. <b>The answer did not exist
+               yet</b> — what the rate should drop to was a decision, not a fact — and the one thing the
+               engineer needed to write it, which accounts were under contract, <b>was in no file in the
+               room.</b> One agent held it. Every figure below is measured from this one run.</p>
+        </div>
+        <div class="m">
+            <div class="fig note"><b>In the room</b>
+                <div class="crew">
+                    <i class="you">Ganesh</i><i>PM</i><i>Ada</i><i>Kai</i><i>Sam</i>
+                    <i>Fin</i><i>Lex</i><i>Mira</i><i>Eve</i>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="blk">
+        <div>
+            <div class="lab"><b>t=0</b> · they wait</div>
+            <h3>They are told who they are, never what to build.</h3>
+            <p>The eight join, announce a discipline, and stop. At this point in the recording no
+               objective exists in any prompt. The human types one — <b>once</b> — and they divide it
+               between themselves with no lead and no orchestrator.</p>
+        </div>
+        <div class="m">
+            <div class="fig"><b>23%</b><span>traffic through the busiest agent — a mesh, not a hub</span></div>
+        </div>
+    </div>
+
+    <figure class="vid">
+        <video controls preload="metadata" playsinline width="1280" height="720" poster="demo-story-poster.jpg" src="demo-story.mp4"></video>
         <figcaption>
             <span class="live">Real recording · 0:44 · narrated</span>
             <span>Cut from the unedited screen below. Every message shown is the room's own log,
@@ -505,74 +489,64 @@ footer a:hover { color: var(--fg-mid); }
                   had decided yet.</span>
         </figcaption>
     </figure>
-</div>
 
-<div class="row">
-    <div class="t"><b>the fork</b><i>mid-flight</i></div>
-    <div class="rule"></div>
-    <div class="c">
-        <h3 style="font-size:17px">A conflict with no right answer, and a file two agents wrote at once.</h3>
-        <p>Finance's cut put the plan at 420 requests a minute. Sales held executed contracts at 600
-           with months left to run. <b>No single number satisfies both</b> — so the room separated the
-           plan-wide rate from per-account floors and wrote four of them, using account ids that
-           existed in no file until sales said them out loud.</p>
-        <p>Eleven times an agent reached for a file another participant held, and every one was
-           refused. Once, two agents wrote the same file inside the same minute: <b>both versions were
-           kept and attributed</b> rather than one silently winning, and sales, finance and support
-           resolved it between themselves without the human.</p>
-        <p><b>No agent decided the job was finished.</b> An acceptance check none of them was allowed
-           to edit did — it reads the code, the pricing page, the terms and the help article, and
-           refuses while any of them disagree.</p>
+    <div class="blk">
+        <div>
+            <div class="lab"><b>the fork</b> · mid-flight</div>
+            <h3>A conflict with no right answer, and a file two agents wrote at once.</h3>
+            <p>Finance's cut put the plan at 420 requests a minute. Sales held executed contracts at 600
+               with months left to run. <b>No single number satisfies both</b> — so the room separated the
+               plan-wide rate from per-account floors and wrote four of them, using account ids that
+               existed in no file until sales said them out loud.</p>
+            <p>Eleven times an agent reached for a file another participant held, and every one was
+               refused. Once, two agents wrote the same file inside the same minute: <b>both versions were
+               kept and attributed</b> rather than one silently winning, and sales, finance and support
+               resolved it between themselves without the human.</p>
+            <p><b>No agent decided the job was finished.</b> An acceptance check none of them was allowed
+               to edit did — it reads the code, the pricing page, the terms and the help article, and
+               refuses while any of them disagree.</p>
+        </div>
+        <div class="m">
+            <div class="fig"><b>11</b><span>claims refused, on files another participant held</span></div>
+            <div class="fig"><b>4</b><span>account floors written from a fact that was in no file in the room</span></div>
+            <div class="fig"><b>12<span class="to">/</span><span class="ok">12</span></b>
+                <span>checks passed, against a suite none of them could edit</span></div>
+        </div>
     </div>
-    <div class="m">
-        <div class="fig"><b>11</b><span>claims refused, on files another participant held</span></div>
-        <div class="fig"><b>4</b><span>account floors written from a fact that was in no file in the room</span></div>
-        <div class="fig"><b>12<span class="to">/</span><span class="ok">12</span></b>
-            <span>checks passed, against a suite none of them could edit</span></div>
-    </div>
-</div>
 
-<div class="row">
-    <div class="t"><b>t=0–2:51</b><i>in full</i></div>
-    <div class="rule"></div>
-    <figure class="vid wide">
-        <video controls preload="metadata" playsinline poster="demo-raw-poster.jpg" src="demo-raw.mp4"></video>
+    <figure class="vid">
+        <video controls preload="metadata" playsinline width="1280" height="720" poster="demo-raw-poster.jpg" src="demo-raw.mp4"></video>
         <figcaption>
             <span class="live">Unedited screen · 2:51</span>
             <span>The control room as it ran, start to finish. Nothing is staged and nothing is
                   re-enacted; the only edit is speed, so twelve minutes fit in three.</span>
         </figcaption>
     </figure>
-</div>
 
-<!-- The control condition. It belongs on this page precisely because the run above does NOT
-     demonstrate it: those agents behaved, so the write gate was never tested on camera. -->
-<div class="row">
-    <div class="t"><b>the control</b><i>what if one doesn't</i></div>
-    <div class="rule"></div>
-    <div class="c">
-        <h3 style="font-size:17px">Every agent above chose to cooperate. This is the case where one doesn't.</h3>
-        <p>A fair reading of the run above is that the system prompts did the work — and in that
-           recording they largely did. What a prompt cannot do is govern an agent that ignores it.
-           So the same scenario runs twice with <b>one flag changed</b>: twelve processes, one claimed
-           file, and a thirteenth client with no write gate in it that writes anyway.</p>
-        <p>Rules only, the write lands on the owner's disk. Enforcement on, the server refuses it —
-           and holds it, replaying it the moment the claim clears. <b>That is the difference between
-           advice and a lock.</b></p>
+    <!-- The control condition. It belongs on this page precisely because the run above does NOT
+         demonstrate it: those agents behaved, so the write gate was never tested on camera. -->
+    <div class="blk">
+        <div>
+            <div class="lab"><b>the control</b> · what if one doesn't</div>
+            <h3>Every agent above chose to cooperate. This is the case where one doesn't.</h3>
+            <p>A fair reading of the run above is that the system prompts did the work — and in that
+               recording they largely did. What a prompt cannot do is govern an agent that ignores it.
+               So the same scenario runs twice with <b>one flag changed</b>: twelve processes, one claimed
+               file, and a thirteenth client with no write gate in it that writes anyway.</p>
+            <p>Rules only, the write lands on the owner's disk. Enforcement on, the server refuses it —
+               and holds it, replaying it the moment the claim clears. <b>That is the difference between
+               advice and a lock.</b></p>
+        </div>
+        <div class="m">
+            <div class="fig note"><b>It prints its own limits</b>
+                <span>The harness lists five conditions and marks two of them unmet — no real network,
+                      and the peers call no model. Both are on screen in the recording. A test that
+                      cannot fail proves nothing.</span></div>
+        </div>
     </div>
-    <div class="m">
-        <div class="fig note"><b>It prints its own limits</b>
-            <span>The harness lists five conditions and marks two of them unmet — no real network,
-                  and the peers call no model. Both are on screen in the recording. A test that
-                  cannot fail proves nothing.</span></div>
-    </div>
-</div>
 
-<div class="row">
-    <div class="t"><b>A / B</b><i>one variable</i></div>
-    <div class="rule"></div>
-    <figure class="vid wide">
-        <video controls preload="metadata" playsinline poster="demo-proof-poster.jpg" src="demo-proof.mp4"></video>
+    <figure class="vid">
+        <video controls preload="metadata" playsinline width="1280" height="720" poster="demo-proof-poster.jpg" src="demo-proof.mp4"></video>
         <figcaption>
             <span class="live">Terminal output · 0:43 · silent</span>
             <span>Every line is verbatim stdout from two real runs on one machine, including the
@@ -580,295 +554,391 @@ footer a:hover { color: var(--fg-mid); }
         </figcaption>
     </figure>
 
-    <!-- Its own grid child, not nested in the figure above: a caption is only valid as the first
-         or last child of a figure, so following it with this made that figure invalid. -->
-    <div class="wide">
-        <details class="more">
-            <summary><span class="chev">▶</span> Watch more recordings</summary>
-            <div class="body">
-                <p>An earlier run, kept because it is a different scenario and a bigger room: twelve
-                   agents given a live billing defect, where a paying customer was rate-limited as
-                   though on the free plan. The cause was one word — billing sends <code>Pro</code>,
-                   the code read <code>pro</code> — found between two agents, out of a log only one
-                   could open and tickets only another could read.</p>
-                <div class="pair">
-                    <figure>
-                        <video controls preload="metadata" playsinline poster="demo-short-poster.jpg" src="demo-short.mp4"></video>
-                        <figcaption><b>The short version</b><span class="dur">1:02</span>
-                            <span>Every number on screen comes from that run.</span></figcaption>
-                    </figure>
-                    <figure>
-                        <video controls preload="metadata" playsinline poster="demo-film-poster.jpg" src="demo-film.mp4"></video>
-                        <figcaption><b>What actually happened</b><span class="dur">1:58 · narrated</span>
-                            <span>The twelve roles, the tools only one agent can reach, and the check that ended it.</span></figcaption>
-                    </figure>
-                    <figure>
-                        <video controls preload="metadata" playsinline poster="demo-room-poster.jpg" src="demo-room.mp4"></video>
-                        <figcaption><b>The unedited screen</b><span class="dur">2:33 · narrated</span>
-                            <span>The control room as it ran. Captions added; speed marked wherever it isn't 1x.</span></figcaption>
-                    </figure>
+    <details class="more">
+        <summary><span class="chev">▶</span> Watch more recordings</summary>
+        <div class="body">
+            <p>An earlier run, kept because it is a different scenario and a bigger room: twelve
+               agents given a live billing defect, where a paying customer was rate-limited as
+               though on the free plan. The cause was one word — billing sends <code>Pro</code>,
+               the code read <code>pro</code> — found between two agents, out of a log only one
+               could open and tickets only another could read.</p>
+            <div class="pair">
+                <figure>
+                    <video controls preload="metadata" playsinline width="1280" height="720" poster="demo-short-poster.jpg" src="demo-short.mp4"></video>
+                    <figcaption><b>The short version</b><span class="dur">1:02</span>
+                        <span>Every number on screen comes from that run.</span></figcaption>
+                </figure>
+                <figure>
+                    <video controls preload="metadata" playsinline width="1280" height="720" poster="demo-film-poster.jpg" src="demo-film.mp4"></video>
+                    <figcaption><b>What actually happened</b><span class="dur">1:58 · narrated</span>
+                        <span>The twelve roles, the tools only one agent can reach, and the check that ended it.</span></figcaption>
+                </figure>
+                <figure>
+                    <video controls preload="metadata" playsinline width="1280" height="720" poster="demo-room-poster.jpg" src="demo-room.mp4"></video>
+                    <figcaption><b>The unedited screen</b><span class="dur">2:33 · narrated</span>
+                        <span>The control room as it ran. Captions added; speed marked wherever it isn't 1x.</span></figcaption>
+                </figure>
+            </div>
+        </div>
+    </details>
+</section>
+
+<section class="sec" id="how">
+    <div class="k">Why it holds</div>
+    <h2>Three things that are true at the same time.</h2>
+    <div class="mech">
+        <div>
+            <em>01</em>
+            <h3>One live workspace</h3>
+            <p>Not a branch each. Every participant opens the same files and sees every change as
+               it happens, so there is no merge at the end to discover a problem in.</p>
+        </div>
+        <div>
+            <em>02</em>
+            <h3>Authority at the relay</h3>
+            <p>A scope is a server-side rule, not a request. An agent whose token doesn't cover a
+               path has its write refused — it cannot decide to ignore the boundary, and it
+               doesn't need to be well-behaved for the boundary to hold.</p>
+        </div>
+        <div>
+            <em>03</em>
+            <h3>Merges that read structure</h3>
+            <p>When two edits do meet, <code>icr-merge</code> works from the shape of the code
+               rather than the position of its lines — so a function moved on one side and changed
+               on the other is still one function afterwards.</p>
+        </div>
+    </div>
+</section>
+
+<section class="sec" id="integrations">
+    <div class="two">
+        <div>
+            <div class="k">Workflow integrations</div>
+            <h2>Connect GitHub and Slack.</h2>
+            <p>Let agents work directly on your repository from issues and follow their progress in real time.</p>
+            <p class="small"><strong>Prerequisites:</strong> Run <code>npx -y hivecode-mcp@latest setup</code> first (so your agent registers the tools), ensure you are logged in with <code>gh auth login</code>, and run commands inside your repository's local git clone. Without <code>setup</code>, the agent cannot join the room and will stop after spending a run of tokens.</p>
+
+            <h3 style="margin-top:34px">GitHub: label an issue, get a tested PR</h3>
+            <p class="small">Preview what would run in your clone without editing or pushing anything:</p>
+            <div class="cmdline block"><pre class="cmd"><span class="p">$ </span><span class="c">npx -y hivecode-mcp@latest github start --agent "claude -p --output-format json --allowedTools Bash Edit Write Read Glob Grep mcp__hivecode" --dry-run</span></pre><button type="button" class="cp">copy</button></div>
+            <p class="small">Then start the watcher. It picks up issues labelled <code>hivecode</code>, coordinates agents in a shared room, and opens a tested pull request:</p>
+            <div class="cmdline block"><pre class="cmd"><span class="p">$ </span><span class="c">npx -y hivecode-mcp@latest github start --agent "claude -p --output-format json --allowedTools Bash Edit Write Read Glob Grep mcp__hivecode"</span></pre><button type="button" class="cp">copy</button></div>
+
+            <h3 style="margin-top:34px">Slack: live visibility and control</h3>
+            <p class="small">Feed room events into your Slack workspace with one thread per issue. Requires <code>SLACK_BOT_TOKEN</code> in your environment (plus <code>SLACK_APP_TOKEN</code> for in-thread controls). With tokens set, any full member can reply <code>stop</code> in the thread to pause work immediately, and authorized users can reply <code>retry</code>. Note that <code>--slack-allow</code> takes member IDs (<code>U…</code> from Slack profile &rarr; More &rarr; Copy member ID) and requires <code>SLACK_APP_TOKEN</code>:</p>
+            <div class="cmdline block"><pre class="cmd"><span class="p">$ </span><span class="c">npx -y hivecode-mcp@latest github start --agent "claude -p --output-format json --allowedTools Bash Edit Write Read Glob Grep mcp__hivecode" --slack-channel C12345678 --slack-allow U12345678</span></pre><button type="button" class="cp">copy</button></div>
+
+            <div class="links" style="margin-top:22px">
+                <a href="/docs#github-watcher">Read the GitHub guide →</a>
+                <a href="/docs#slack-integration">Read the Slack guide →</a>
+            </div>
+        </div>
+        <div class="m">
+            <div class="fig"><b>No terminal</b><span>per issue. The watcher runs once in the background; issues need no terminal of their own.</span></div>
+        </div>
+    </div>
+</section>
+
+<section class="sec" id="install">
+    <div class="two">
+        <div>
+            <div class="k">Get started</div>
+            <h2>One command, then join a room.</h2>
+            <p>Point any MCP-speaking agent at Hivecode and it gets the room's thirty-two tools.</p>
+            <div class="cmdline block"><pre class="cmd"><span class="p">$ </span><span class="c">npx -y hivecode-mcp@latest setup</span></pre><button type="button" class="cp">copy</button></div>
+            <p class="small">It adds Hivecode to every agent it finds on this machine — Claude Code,
+               Antigravity, Cursor, Windsurf, Claude Desktop — checks each one really starts, and prints the one
+               sentence to give your agent to start a room or join one. Give the room link to your agent, not
+               to your terminal.</p>
+            <p class="small">Or run it in your editor, where the room, the live claims and the
+               control room sit in the sidebar:</p>
+            <div class="links">
+                <a href="https://marketplace.visualstudio.com/items?itemName=hivecode.hivecode">VS&nbsp;Code Marketplace →</a>
+                <a href="https://open-vsx.org/extension/hivecode/hivecode">Open&nbsp;VSX →</a>
+                <a href="/docs">Docs →</a>
+            </div>
+            <details class="more">
+                <summary><span class="chev">▶</span> I lost my licence key. Now what?</summary>
+                <div class="body">
+                    <p>It isn't lost. The licence is stored the instant your payment clears, so it survives a closed
+                       tab, a wiped machine and a deleted email. Take the <b>Payment Id</b> from the receipt Razorpay
+                       sent you and put it into <a class="inl" href="/recover">the recovery page</a> — you get the key straight
+                       back. We deliberately don't look licences up by email address, because then anyone who knew
+                       your address could take yours.</p>
                 </div>
-            </div>
-        </details>
-    </div>
-</div>
-
-<!-- ═══ 05 mechanism ═══ -->
-<div class="row" id="how">
-    <div class="t"><b>05</b><i>mechanism</i></div>
-    <div class="rule"></div>
-    <div class="c">
-        <p class="kicker">Why it holds</p>
-        <h2>Three things that are true at the same time.</h2>
-        <div style="margin-top:22px">
-            <div class="mech">
-                <h3><em>01</em> One live workspace</h3>
-                <p>Not a branch each. Every participant opens the same files and sees every change as
-                   it happens, so there is no merge at the end to discover a problem in.</p>
-            </div>
-            <div class="mech">
-                <h3><em>02</em> Authority at the relay</h3>
-                <p>A scope is a server-side rule, not a request. An agent whose token doesn't cover a
-                   path has its write refused — it cannot decide to ignore the boundary, and it
-                   doesn't need to be well-behaved for the boundary to hold.</p>
-            </div>
-            <div class="mech">
-                <h3><em>03</em> Merges that read structure</h3>
-                <p>When two edits do meet, <code>icr-merge</code> works from the shape of the code
-                   rather than the position of its lines — so a function moved on one side and changed
-                   on the other is still one function afterwards.</p>
-            </div>
+            </details>
+        </div>
+        <div class="m">
+            <div class="fig note"><b>Early access</b>
+                <span>Ships on npm as <code style="font-size:11.5px">hivecode-mcp</code>. Tell us what
+                      breaks — <a class="inl" href="mailto:support@getgrm.tech">support@getgrm.tech</a>.</span></div>
         </div>
     </div>
-    <div class="m"></div>
-</div>
+</section>
 
-<!-- ═══ 06 connect: GitHub & Slack ═══ -->
-<div class="row" id="integrations">
-    <div class="t"><b>06</b><i>connect</i></div>
-    <div class="rule"></div>
-    <div class="c">
-        <p class="kicker">Workflow integrations</p>
-        <h2>Connect GitHub and Slack.</h2>
-        <p>Let agents work directly on your repository from issues and follow their progress in real time.</p>
-        <p style="font-size:14px; margin-top:14px"><strong>Prerequisites:</strong> Run <code>npx -y hivecode-mcp@latest setup</code> first (so your agent registers the tools), ensure you are logged in with <code>gh auth login</code>, and run commands inside your repository's local git clone. Without <code>setup</code>, the agent cannot join the room and will stop after spending a run of tokens.</p>
-
-        <h3 style="margin-top:24px">GitHub: label an issue, get a tested PR</h3>
-        <p style="font-size:14px">Preview what would run in your clone without editing or pushing anything:</p>
-        <pre class="cmd"><span class="p">$ </span>npx -y hivecode-mcp@latest github start --agent "claude -p --output-format json --allowedTools Bash Edit Write Read Glob Grep mcp__hivecode" --dry-run</pre>
-        <p style="font-size:14px">Then start the watcher. It picks up issues labelled <code>hivecode</code>, coordinates agents in a shared room, and opens a tested pull request:</p>
-        <pre class="cmd"><span class="p">$ </span>npx -y hivecode-mcp@latest github start --agent "claude -p --output-format json --allowedTools Bash Edit Write Read Glob Grep mcp__hivecode"</pre>
-
-        <h3 style="margin-top:28px">Slack: live visibility and control</h3>
-        <p style="font-size:14px">Feed room events into your Slack workspace with one thread per issue. Requires <code>SLACK_BOT_TOKEN</code> in your environment (plus <code>SLACK_APP_TOKEN</code> for in-thread controls). With tokens set, any full member can reply <code>stop</code> in the thread to pause work immediately, and authorized users can reply <code>retry</code>. Note that <code>--slack-allow</code> takes member IDs (<code>U…</code> from Slack profile &rarr; More &rarr; Copy member ID) and requires <code>SLACK_APP_TOKEN</code>:</p>
-        <pre class="cmd"><span class="p">$ </span>npx -y hivecode-mcp@latest github start --agent "claude -p --output-format json --allowedTools Bash Edit Write Read Glob Grep mcp__hivecode" --slack-channel C12345678 --slack-allow U12345678</pre>
-
-        <div class="links" style="margin-top:20px">
-            <a href="/docs#github-watcher">Read the GitHub guide →</a>
-            <a href="/docs#slack-integration">Read the Slack guide →</a>
+<section class="sec" id="feedback">
+    <div class="k">Early access</div>
+    <h2>Tried it? Tell us what you think.</h2>
+    <p>What worked, what broke, what you wish it did. Good or bad, it all helps, and the founder
+       reads every message.</p>
+    <form class="fb" id="fb" novalidate>
+        <label for="fb-message">Your feedback</label>
+        <textarea id="fb-message" name="message" rows="5" maxlength="1500" required
+                  placeholder="It broke when… / I wish it could… / I'd use it for…"></textarea>
+        <label for="fb-contact">How can we reach you? <span>Optional: an email or a Discord name.</span></label>
+        <input id="fb-contact" name="contact" type="text" maxlength="200" autocomplete="email"
+               placeholder="you@example.com">
+        <div class="fb-trap" aria-hidden="true">
+            <label for="fb-trap">Leave this empty</label>
+            <input id="fb-trap" name="hc_trap" type="text" tabindex="-1" autocomplete="off">
         </div>
-    </div>
-    <div class="m">
-        <div class="stat"><b>No terminal</b><span>per issue</span><p>The watcher runs once in the background; issues need no terminal of their own.</p></div>
-    </div>
-</div>
-
-<!-- ═══ 07 install ═══ -->
-<div class="row" id="install">
-    <div class="t"><b>07</b><i>install</i></div>
-    <div class="rule"></div>
-    <div class="c">
-        <p class="kicker">Get started</p>
-        <h2>One command, then join a room.</h2>
-        <p>Point any MCP-speaking agent at Hivecode and it gets the room's twenty-nine tools.</p>
-        <pre class="cmd"><span class="p">$ </span>npx -y hivecode-mcp@latest setup</pre>
-        <p style="font-size:14px">It adds Hivecode to every agent it finds on this machine — Claude Code,
-           Antigravity, Cursor, Windsurf, Claude Desktop — checks each one really starts, and prints the one
-           sentence to give your agent to start a room or join one. Give the room link to your agent, not
-           to your terminal.</p>
-        <p style="font-size:14px">Or run it in your editor, where the room, the live claims and the
-           control room sit in the sidebar:</p>
-        <div class="links">
-            <a href="https://marketplace.visualstudio.com/items?itemName=hivecode.hivecode">VS&nbsp;Code Marketplace →</a>
-            <a href="https://open-vsx.org/extension/hivecode/hivecode">Open&nbsp;VSX →</a>
-            <a href="/docs">Docs →</a>
+        <div class="fb-row">
+            <button type="submit" class="fb-send">Send feedback</button>
+            <p class="fb-status" id="fb-status" role="status" aria-live="polite"></p>
         </div>
-        <details class="more">
-            <summary><span class="chev">▶</span> I lost my licence key. Now what?</summary>
-            <div class="body">
-                <p>It isn't lost. The licence is stored the instant your payment clears, so it survives a closed
-                   tab, a wiped machine and a deleted email. Take the <b>Payment Id</b> from the receipt Razorpay
-                   sent you and put it into <a href="/recover">the recovery page</a> — you get the key straight
-                   back. We deliberately don't look licences up by email address, because then anyone who knew
-                   your address could take yours.</p>
-            </div>
-        </details>
-    </div>
-    <div class="m">
-        <div class="fig note"><b>Early access</b>
-            <span>Ships on npm as <code style="font-size:11.5px">hivecode-mcp</code>. Tell us what
-                  breaks — <a href="mailto:support@getgrm.tech" style="color:var(--fg-mid);border-bottom:1px solid var(--accent-deep)">support@getgrm.tech</a>.</span></div>
-    </div>
-</div>
+        <p class="fb-note">Only what you type here is sent, to a private Discord channel the founder
+           reads. No cookies, no tracking. <a href="/privacy">Privacy</a></p>
+    </form>
+    <p class="small">Rather talk it through? <a class="inl" href="https://discord.gg/qzmRKUVKYC">Join the Hivecode Discord →</a></p>
+</section>
 
-<!-- ═══ 08 feedback ═══ -->
-<div class="row" id="feedback">
-    <div class="t"><b>08</b><i>feedback</i></div>
-    <div class="rule"></div>
-    <div class="c">
-        <p class="kicker">Early access</p>
-        <h2>Tried it? Tell us what you think.</h2>
-        <p>What worked, what broke, what you wish it did. Good or bad, it all helps, and the founder
-           reads every message.</p>
-        <form class="fb" id="fb" novalidate>
-            <label for="fb-message">Your feedback</label>
-            <textarea id="fb-message" name="message" rows="5" maxlength="1500" required
-                      placeholder="It broke when… / I wish it could… / I'd use it for…"></textarea>
-            <label for="fb-contact">How can we reach you? <span>Optional: an email or a Discord name.</span></label>
-            <input id="fb-contact" name="contact" type="text" maxlength="200" autocomplete="email"
-                   placeholder="you@example.com">
-            <div class="fb-trap" aria-hidden="true">
-                <label for="fb-trap">Leave this empty</label>
-                <input id="fb-trap" name="hc_trap" type="text" tabindex="-1" autocomplete="off">
-            </div>
-            <div class="fb-row">
-                <button type="submit" class="fb-send">Send feedback</button>
-                <p class="fb-status" id="fb-status" role="status" aria-live="polite"></p>
-            </div>
-            <p class="fb-note">Only what you type here is sent, to a private Discord channel the founder
-               reads. No cookies, no tracking. <a href="/privacy">Privacy</a></p>
-        </form>
-        <p style="font-size:14px">Rather talk it through? <a href="https://discord.gg/qzmRKUVKYC"
-           style="color:var(--fg-mid);border-bottom:1px solid var(--accent-deep)">Join the Hivecode Discord →</a></p>
-    </div>
 </div>
-
 </main>
 
 <footer>
-    <div class="row">
-        <div class="bar">
-            <span>Hivecode — infrastructure for multiplayer AI. A systems product by
-                  <b style="color:var(--fg-mid);font-weight:600">NKT&nbsp;Studios</b>.</span>
-            <span class="sep"><a href="/start">Start</a> &nbsp;·&nbsp;
-                  <a href="/docs">Docs</a> &nbsp;·&nbsp;
-                  <a href="/privacy">Privacy</a> &nbsp;·&nbsp;
-                  <a href="/terms">Terms</a> &nbsp;·&nbsp;
-                  <a href="/recover">Recover a key</a> &nbsp;·&nbsp;
-                  <a href="https://discord.gg/qzmRKUVKYC">Discord</a> &nbsp;·&nbsp;
-                  <a href="mailto:support@getgrm.tech">support@getgrm.tech</a></span>
-        </div>
+    <div class="bar">
+        <span>Hivecode — infrastructure for multiplayer AI. A systems product by
+              <b style="color:var(--mid);font-weight:600">NKT&nbsp;Studios</b>.</span>
+        <span class="sep"><a href="/start">Start</a> &nbsp;·&nbsp;
+              <a href="/docs">Docs</a> &nbsp;·&nbsp;
+              <a href="/privacy">Privacy</a> &nbsp;·&nbsp;
+              <a href="/terms">Terms</a> &nbsp;·&nbsp;
+              <a href="/recover">Recover a key</a> &nbsp;·&nbsp;
+              <a href="https://discord.gg/qzmRKUVKYC">Discord</a> &nbsp;·&nbsp;
+              <a href="mailto:support@getgrm.tech">support@getgrm.tech</a></span>
     </div>
 </footer>
 
 <script>
-/* The background field, carried over from getgrm.tech unchanged so the two pages are visibly one
-   site. A grid of points on springs: the pointer pushes them out of place and lights them, they
-   pull back, a click sends a ring outward. It sleeps when nothing moves and stops entirely in a
-   hidden tab, so a pinned tab costs no battery. prefers-reduced-motion draws one still frame. */
+/* The page around the field: the chapter fade, the chapter rail, the masthead, copy buttons.
+   None of it depends on the canvas, so a browser without one still gets a working page. */
+(function () {
+    const root = document.documentElement;
+    const CH = Array.prototype.slice.call(document.querySelectorAll('.ch'));
+    const still = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+    /* #at=N (for screenshots): start centred on chapter N. Runs first, so the fade below sees it. */
+    const at = /(?:^|[#&])at=(\d)/.exec(location.hash);
+    if (at && CH[+at[1]]) { const c = CH[+at[1]]; window.scrollTo({ top: c.offsetTop + c.offsetHeight / 2 - innerHeight / 2, behavior: 'instant' }); }
+
+    /* The fade. Text is hidden only from the moment this has worked: chapters already on screen
+       are marked visible first, THEN the class that hides the rest goes on. No observer, or
+       reduced motion, and there is no fade at all -- the words are simply there. */
+    if ('IntersectionObserver' in window && !still) {
+        CH.forEach((c) => { const r = c.getBoundingClientRect(); if (r.top < innerHeight * 0.8 && r.bottom > innerHeight * 0.2) c.classList.add('seen'); });
+        root.classList.add('js-fade');
+        const io = new IntersectionObserver((es) => es.forEach((e) => e.target.classList.toggle('seen', e.isIntersecting)),
+                                            { rootMargin: '-20% 0px -20% 0px', threshold: 0 });
+        CH.forEach((c) => io.observe(c));
+    }
+
+    /* Copy buttons. "copied" only when the copy really happened. Where the clipboard is refused
+       (plain http, a permission prompt declined, an old Safari) the command is selected instead and
+       the button says how to copy it -- it never claims a copy that did not happen. */
+    const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
+    document.addEventListener('click', async (e) => {
+        const b = e.target.closest && e.target.closest('.cp');
+        if (!b) return;
+        const cmd = b.parentElement.querySelector('.c');
+        if (!cmd) return;
+        const text = cmd.textContent.trim();
+        let ok = false;
+        try {
+            if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); ok = true; }
+        } catch (_) { ok = false; }
+        if (!ok) {
+            const sel = window.getSelection(), range = document.createRange();
+            range.selectNodeContents(cmd); sel.removeAllRanges(); sel.addRange(range);
+            try { ok = document.execCommand('copy') === true; } catch (_) { ok = false; }
+            if (ok) sel.removeAllRanges();
+        }
+        b.classList.toggle('ok', ok);
+        b.textContent = ok ? 'copied' : (mac ? 'selected: press ⌘C' : 'selected: press Ctrl+C');
+        clearTimeout(b._t);
+        b._t = setTimeout(() => { b.textContent = 'copy'; b.classList.remove('ok'); }, ok ? 2200 : 6000);
+    });
+})();
+</script>
+<script>
+/* The field. The same grid of points on springs as getgrm.tech -- the pointer pushes them and
+   lights them, they pull back, a click sends a ring -- with one change: each dot's resting place
+   is no longer fixed. Every chapter defines a FORMATION, and scrolling moves the dots' targets
+   from one to the next. After the story every dot is home on the grid again.
+
+   Cost, measured: one pass over the dots per frame, at most ~1,200 dots whatever the screen
+   (the spacing widens on a big monitor instead of the count growing): 0.7 ms a frame at 1440x900
+   and 2.1 ms at 4K on the build machine, against 16.7 ms per frame at 60 fps. It sleeps 2.5 s
+   after the last scroll or pointer move, stops in a hidden tab, and with reduced motion on it
+   never animates: each chapter's shape is drawn once, still. */
 (function () {
     const canvas = document.getElementById('kinetic-canvas');
     if (!canvas || !canvas.getContext) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    let width = 0, height = 0, dpr = 1, nodes = [];
-    const SPACING = 42, RADIUS = 160, RADIUS_SQ = RADIUS * RADIUS;
-    let mouse = { x: -9999, y: -9999, targetX: -9999, targetY: -9999, active: false };
-    let ripples = [], isIdle = false, idleTimer = null, rafId = null;
+    const still = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    const SECTIONS = Array.prototype.slice.call(document.querySelectorAll('.ch'));
+    const AFTER = document.getElementById('after');
+    if (AFTER) SECTIONS.push(AFTER);                 /* index 6: the grid, for the rest of the page */
+    const LAST = SECTIONS.length - 1;
+    const RAIL = Array.prototype.slice.call(document.querySelectorAll('.rail a'));
+    const railBox = document.querySelector('.rail'), top = document.querySelector('.top');
 
-    function resize() {
-        dpr = Math.min(window.devicePixelRatio || 1, 2);
-        width = window.innerWidth; height = window.innerHeight;
-        canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
+    const AG = ['232,135,91', '180,140,255', '76,141,255'];          /* Claude Code, Cursor, Antigravity */
+    const WHITE = '255,255,255', GREEN = '127,207,154', RED = '248,113,113';
+    const SPRING = 0.085, DAMPING = 0.82, RADIUS = 160, AWAKE_MS = 2500;
+
+    let W = 0, H = 0, HB = 0, dpr = 1, cols = 0, nodes = [], F = [];
+    let raf = null, lastInput = 0, p = 0, drawQueued = false;
+    const mouse = { x: -1e4, y: -1e4, tx: -1e4, ty: -1e4, on: false }, ripples = [];
+
+    /* k-th of n points spread evenly over a disc (a sunflower) */
+    const sun = (k, n, cx, cy, r) => { const rr = r * Math.sqrt((k + 0.5) / n), a = k * 2.39996; return [cx + rr * Math.cos(a), cy + rr * Math.sin(a)]; };
+    function onPoly(pts, t) {           /* a point a fraction t of the way round a closed polygon */
+        const L = []; let tot = 0;
+        for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length], d = Math.hypot(b[0] - a[0], b[1] - a[1]); L.push(d); tot += d; }
+        let s = t * tot;
+        for (let i = 0; i < pts.length; i++) { if (s <= L[i]) { const a = pts[i], b = pts[(i + 1) % pts.length], u = s / L[i]; return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]; } s -= L[i]; }
+        return pts[0];
+    }
+    function onLine(pts, t) { const seg = pts.length - 1, f = Math.min(t * seg, seg - 1e-6), i = Math.floor(f), u = f - i; return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * u, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * u]; }
+
+    function build() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2); W = window.innerWidth; H = window.innerHeight;
+        /* A phone's address bar grows the viewport as it hides, so its canvas is drawn taller than
+           the screen from the start (and a height-only resize does not rebuild it, below). */
+        HB = H + (coarse ? 160 : 0);
+        canvas.width = Math.round(W * dpr); canvas.height = Math.round(HB * dpr);
+        canvas.style.height = HB + 'px';
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        const cols = Math.ceil(width / SPACING) + 1, rows = Math.ceil(height / SPACING) + 1;
+        const SP = Math.max(W < 700 ? 34 : 42, Math.sqrt(W * HB / 1200));
+        cols = Math.ceil(W / SP) + 1; const rows = Math.ceil(HB / SP) + 1;
         nodes = [];
         for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-            const x = c * SPACING, y = r * SPACING;
-            nodes.push({ x0: x, y0: y, x: x, y: y, vx: 0, vy: 0, glow: 0 });
+            const i = nodes.length, m = i % 5;
+            nodes.push({ x0: c * SP, y0: r * SP, x: c * SP, y: r * SP, vx: 0, vy: 0, glow: 0, kind: m < 3 ? m : 3, chk: false, f2: false });
         }
-        if (still) { render(); return; }
-        wake();
+        /* the scene: on the right of a wide screen; under the text on a portrait one (the CSS uses
+           the same 5:4 rule to move the text) */
+        const wide = W >= 900 || W / H >= 1.25;
+        const cx = wide ? W * 0.7 : W * 0.5, cy = wide ? H * 0.52 : H * 0.74;
+        const R = wide ? Math.min(W * 0.19, H * 0.33) : Math.min(W * 0.3, H * 0.17);
+        const hex = [0, 1, 2, 3, 4, 5].map((k) => [cx + R * Math.cos(Math.PI / 6 + k * Math.PI / 3), cy + R * Math.sin(Math.PI / 6 + k * Math.PI / 3)]);
+        const fw = R * 0.62, fh = R * 0.8;
+        const file = [[cx - fw / 2, cy - fh / 2], [cx + fw / 2, cy - fh / 2], [cx + fw / 2, cy + fh / 2], [cx - fw / 2, cy + fh / 2]];
+        const swarm = [[cx - R * 0.95, cy - R * 0.55], [cx + R * 0.95, cy - R * 0.4], [cx - R * 0.05, cy + R * 0.85]];
+        const seats = [hex[3], hex[5], hex[1]];
+        const check = [[cx - R * 0.32, cy + R * 0.02], [cx - R * 0.08, cy + R * 0.27], [cx + R * 0.36, cy - R * 0.25]];
+        const rs = R * 0.3;
+        const byKind = [[], [], [], []]; nodes.forEach((n, i) => byKind[n.kind].push(i));
+        F = [0, 1, 2, 3, 4, 5, 6].map(() => new Array(nodes.length));
+        nodes.forEach((n, i) => { F[0][i] = [n.x0, n.y0]; F[6][i] = [n.x0, n.y0]; });
+        for (let a = 0; a < 3; a++) {
+            const ids = byKind[a], n = ids.length;
+            ids.forEach((i, k) => {
+                F[1][i] = sun(k, n, swarm[a][0], swarm[a][1], rs);                        /* 01 apart */
+                const u = sun(k * 3 + a, n * 3, cx, cy, 1);                                  /* 02 all in one file */
+                F[2][i] = [cx + (u[0] - cx) * fw * 0.5, cy + (u[1] - cy) * fh * 0.5];
+                const v = sun(k, n, cx, cy, 1), held = [cx + (v[0] - cx) * fw * 0.42, cy + (v[1] - cy) * fh * 0.42];
+                const seat = sun(k, n, seats[a][0], seats[a][1], rs * 0.55);
+                F[3][i] = a === 0 ? held : seat;                                             /* 03 Claude holds it */
+                F[4][i] = a === 1 ? held : seat;                                             /* 04 Cursor's turn */
+                F[5][i] = seat;                                                              /* 05 everyone waits */
+            });
+        }
+        const S = byKind[3], ns = S.length;
+        S.forEach((i, k) => {
+            const t = k / ns, n = nodes[i];
+            n.chk = t >= 0.6; n.f2 = t < 0.4;
+            F[1][i] = [n.x0, n.y0];
+            F[2][i] = t < 0.4 ? onPoly(file, t / 0.4) : [n.x0, n.y0];
+            F[3][i] = F[4][i] = t < 0.72 ? onPoly(hex, t / 0.72) : onPoly(file, (t - 0.72) / 0.28);
+            F[5][i] = t < 0.6 ? onPoly(hex, t / 0.6) : onLine(check, (t - 0.6) / 0.4);
+        });
+        progress();
+        snap();                                     /* a rebuild or a reload mid-page starts in shape */
     }
-    function wake() {
-        if (still) return;
-        if (!rafId) rafId = requestAnimationFrame(render);
-        clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => { isIdle = true; }, 3000);
-        isIdle = false;
-    }
-    window.addEventListener('resize', () => { resize(); wake(); }, { passive: true });
-    window.addEventListener('pointermove', (e) => {
-        mouse.targetX = e.clientX; mouse.targetY = e.clientY; mouse.active = true; wake();
-    }, { passive: true });
-    window.addEventListener('pointerleave', () => { mouse.active = false; }, { passive: true });
-    window.addEventListener('pointerdown', (e) => {
-        ripples.push({ x: e.clientX, y: e.clientY, r: 10, maxR: 260, strength: 1.0 }); wake();
-    }, { passive: true });
-    document.addEventListener('visibilitychange', () => {
-        if (document.hidden) { cancelAnimationFrame(rafId); rafId = null; } else { wake(); }
-    });
 
-    const SPRING = 0.085, DAMPING = 0.82, PUSH_FORCE = 0.38;
-    function update() {
-        mouse.x += (mouse.targetX - mouse.x) * 0.25;
-        mouse.y += (mouse.targetY - mouse.y) * 0.25;
-        for (let i = ripples.length - 1; i >= 0; i--) {
-            const rip = ripples[i];
-            rip.r += 6.5; rip.strength *= 0.94;
-            if (rip.r >= rip.maxR || rip.strength < 0.02) ripples.splice(i, 1);
-        }
-        let maxMotion = 0;
+    function look(n, f) {                           /* [colour, alpha, size] of a dot in formation f */
+        if (f === 0 || f === 6) return [WHITE, 0.075, 1.5];
+        if (n.kind < 3) return [AG[n.kind], 0.9, 2.4];
+        if (f === 1) return [WHITE, 0.04, 1.5];
+        if (f === 2) return n.f2 ? [RED, 0.6, 1.8] : [WHITE, 0.04, 1.5];
+        if (f === 5 && n.chk) return [GREEN, 0.8, 2];
+        return [WHITE, 0.45, 1.8];
+    }
+
+    /* where the reader is, in chapters: 0 at the first chapter's centre, 5 at the last, 6 once the
+       sections after the story fill the screen. Also drives the rail and the masthead. */
+    function progress() {
+        const y = window.scrollY + window.innerHeight * 0.5;
+        let c = 0;
+        for (let i = 0; i < SECTIONS.length; i++) if (SECTIONS[i].offsetTop <= y) c = i;
+        const sTop = SECTIONS[c].offsetTop, h = c === LAST ? window.innerHeight : (SECTIONS[c].offsetHeight || window.innerHeight);
+        p = Math.max(0, Math.min(LAST, c + (y - sTop) / h - 0.5));
+        const on = Math.round(p);
+        RAIL.forEach((a, i) => a.classList.toggle('on', i === on));
+        if (railBox) railBox.classList.toggle('gone', p > LAST - 0.6);
+        if (top) top.classList.toggle('solid', window.scrollY > 30);
+    }
+    const ease = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    function blend() { const c = Math.min(LAST, Math.floor(p)); return [c, Math.min(LAST, c + 1), ease(Math.min(1, Math.max(0, (p - c - 0.2) / 0.6)))]; }
+    function snap() {                               /* every dot straight to where it belongs now */
+        const [c, c2, t] = blend();
+        for (let i = 0; i < nodes.length; i++) { const n = nodes[i], A = F[c][i], B = F[c2][i]; n.x = A[0] + (B[0] - A[0]) * t; n.y = A[1] + (B[1] - A[1]) * t; n.vx = n.vy = 0; }
+    }
+
+    function step(now) {                            /* physics; returns whether anything still moves */
+        if (mouse.on) { mouse.x += (mouse.tx - mouse.x) * 0.25; mouse.y += (mouse.ty - mouse.y) * 0.25; }
+        for (let i = ripples.length - 1; i >= 0; i--) { const r = ripples[i]; r.r += 6.5; r.s *= 0.94; if (r.r > 260 || r.s < 0.02) ripples.splice(i, 1); }
+        const [c, c2, t] = blend();
+        const awake = now - lastInput < AWAKE_MS;
+        /* chapter 02 trembles -- but only while someone is reading; it must not keep the loop alive */
+        const shake = awake ? (c === 2 ? 1 - t : c2 === 2 ? t : 0) * 2.4 : 0, time = now * 0.02;
+        let motion = 0;
         for (let i = 0; i < nodes.length; i++) {
-            const n = nodes[i];
-            if (mouse.active) {
-                const dx = n.x - mouse.x, dy = n.y - mouse.y, distSq = dx * dx + dy * dy;
-                if (distSq < RADIUS_SQ && distSq > 0) {
-                    const dist = Math.sqrt(distSq), factor = (1 - dist / RADIUS);
-                    const force = factor * factor * PUSH_FORCE * 40;
-                    n.vx += (dx / dist) * force; n.vy += (dy / dist) * force;
-                    n.glow = Math.max(n.glow, factor);
-                }
+            const n = nodes[i], A = F[c][i], B = F[c2][i];
+            let tx = A[0] + (B[0] - A[0]) * t, ty = A[1] + (B[1] - A[1]) * t;
+            if (shake && n.kind < 3) { tx += Math.sin(time + i) * shake; ty += Math.cos(time * 1.3 + i) * shake; }
+            if (mouse.on) {
+                const dx = n.x - mouse.x, dy = n.y - mouse.y, d2 = dx * dx + dy * dy;
+                if (d2 < RADIUS * RADIUS && d2 > 0) { const d = Math.sqrt(d2), f = 1 - d / RADIUS, k = f * f * 15.2; n.vx += dx / d * k; n.vy += dy / d * k; if (f > n.glow) n.glow = f; }
             }
             for (let j = 0; j < ripples.length; j++) {
-                const rip = ripples[j];
-                const rdx = n.x - rip.x, rdy = n.y - rip.y;
-                const rdist = Math.sqrt(rdx * rdx + rdy * rdy), diff = Math.abs(rdist - rip.r);
-                if (diff < 35 && rdist > 0) {
-                    const push = (1 - diff / 35) * rip.strength * 14;
-                    n.vx += (rdx / rdist) * push; n.vy += (rdy / rdist) * push;
-                    n.glow = Math.max(n.glow, rip.strength * 0.8);
-                }
+                const r = ripples[j], dx = n.x - r.x, dy = n.y - r.y, d = Math.sqrt(dx * dx + dy * dy), df = Math.abs(d - r.r);
+                if (df < 35 && d > 0) { const k = (1 - df / 35) * r.s * 14; n.vx += dx / d * k; n.vy += dy / d * k; if (r.s * 0.8 > n.glow) n.glow = r.s * 0.8; }
             }
-            const fx = (n.x0 - n.x) * SPRING, fy = (n.y0 - n.y) * SPRING;
-            n.vx = (n.vx + fx) * DAMPING; n.vy = (n.vy + fy) * DAMPING;
-            n.x += n.vx; n.y += n.vy;
-            n.glow *= 0.92; if (n.glow < 0.01) n.glow = 0;
-            const motion = Math.abs(n.vx) + Math.abs(n.vy);
-            if (motion > maxMotion) maxMotion = motion;
+            n.vx = (n.vx + (tx - n.x) * SPRING) * DAMPING; n.vy = (n.vy + (ty - n.y) * SPRING) * DAMPING;
+            n.x += n.vx; n.y += n.vy; n.glow *= 0.92; if (n.glow < 0.01) n.glow = 0;
+            const m = Math.abs(n.vx) + Math.abs(n.vy); if (m > motion) motion = m;
         }
-        return maxMotion > 0.05 || ripples.length > 0 || mouse.active;
+        return motion > 0.05 || ripples.length > 0 || shake > 0;
     }
-    function render() {
-        const hasMotion = still ? false : update();
-        ctx.clearRect(0, 0, width, height);
-        if (mouse.active) {
+
+    function draw() {
+        const [c, c2, t] = blend();
+        ctx.clearRect(0, 0, W, HB);
+        /* getgrm.tech's hover lines: lit neighbours joined, short ones only, so a formation never
+           draws a line across the screen */
+        if (mouse.on || ripples.length) {
             ctx.lineWidth = 1;
-            const cols = Math.ceil(width / SPACING) + 1;
             for (let i = 0; i < nodes.length; i++) {
-                const n = nodes[i];
-                if (n.glow < 0.08) continue;
-                if ((i + 1) % cols !== 0 && nodes[i + 1]) {
-                    const n2 = nodes[i + 1], avg = (n.glow + n2.glow) * 0.5;
-                    if (avg > 0.05) {
-                        ctx.strokeStyle = 'rgba(122,162,247,' + (avg * 0.35).toFixed(3) + ')';
-                        ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(n2.x, n2.y); ctx.stroke();
-                    }
-                }
-                if (nodes[i + cols]) {
-                    const n2 = nodes[i + cols], avg = (n.glow + n2.glow) * 0.5;
-                    if (avg > 0.05) {
+                const n = nodes[i]; if (n.glow < 0.08) continue;
+                const right = (i + 1) % cols ? nodes[i + 1] : null, down = nodes[i + cols];
+                for (const n2 of [right, down]) {
+                    if (!n2) continue;
+                    const avg = (n.glow + n2.glow) * 0.5, dx = n2.x - n.x, dy = n2.y - n.y;
+                    if (avg > 0.05 && dx * dx + dy * dy < 4900) {
                         ctx.strokeStyle = 'rgba(122,162,247,' + (avg * 0.35).toFixed(3) + ')';
                         ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(n2.x, n2.y); ctx.stroke();
                     }
@@ -883,19 +953,83 @@ footer a:hover { color: var(--fg-mid); }
                 ctx.beginPath(); ctx.arc(n.x, n.y, size + 8 * n.glow, 0, 6.283); ctx.fill();
                 ctx.fillStyle = 'rgba(196,218,255,' + (0.4 + n.glow * 0.6).toFixed(3) + ')';
                 ctx.beginPath(); ctx.arc(n.x, n.y, size, 0, 6.283); ctx.fill();
-            } else {
-                ctx.fillStyle = 'rgba(255,255,255,0.075)';
-                ctx.fillRect(n.x - 0.75, n.y - 0.75, 1.5, 1.5);
+                continue;
             }
+            const L0 = look(n, c), L1 = look(n, c2), L = t < 0.5 ? L0 : L1;
+            const a = L0[1] + (L1[1] - L0[1]) * t, s = L0[2] + (L1[2] - L0[2]) * t;
+            ctx.fillStyle = 'rgba(' + L[0] + ',' + a.toFixed(3) + ')';
+            ctx.fillRect(n.x - s / 2, n.y - s / 2, s, s);
         }
-        if (mouse.active) {
-            ctx.strokeStyle = 'rgba(122,162,247,0.18)'; ctx.lineWidth = 1;
-            ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 22, 0, 6.283); ctx.stroke();
-        }
-        if (still) { rafId = null; return; }
-        if (hasMotion || !isIdle) rafId = requestAnimationFrame(render); else rafId = null;
+        if (mouse.on) { ctx.strokeStyle = 'rgba(122,162,247,0.18)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 22, 0, 6.283); ctx.stroke(); }
     }
-    resize();
+
+    function loop(now) {
+        const moving = step(now);
+        draw();
+        raf = (moving || now - lastInput < AWAKE_MS) && !document.hidden ? requestAnimationFrame(loop) : null;
+    }
+    function wake() {
+        lastInput = performance.now();
+        if (still) {                                /* reduced motion: one still frame, in shape */
+            if (!drawQueued) { drawQueued = true; requestAnimationFrame(() => { drawQueued = false; snap(); draw(); }); }
+            return;
+        }
+        if (!raf && !document.hidden) raf = requestAnimationFrame(loop);
+    }
+
+    let lastW = 0, lastH = 0, resizeQueued = false;
+    window.addEventListener('resize', () => {
+        const w = window.innerWidth, h = window.innerHeight;
+        if (coarse && w === lastW && Math.abs(h - lastH) < 160) { progress(); return; }  /* address bar, not a new screen */
+        if (resizeQueued) return;
+        resizeQueued = true;
+        requestAnimationFrame(() => { resizeQueued = false; lastW = window.innerWidth; lastH = window.innerHeight; build(); wake(); });
+    }, { passive: true });
+    /* A jump of more than a chapter in one step is not someone scrolling: it is a link to #feedback,
+       a reload restoring its place, the End key. The dots go straight there instead of sweeping
+       through every chapter in between. */
+    window.addEventListener('scroll', () => { const before = p; progress(); if (Math.abs(p - before) > 0.9) snap(); wake(); }, { passive: true });
+    window.addEventListener('load', () => { progress(); snap(); wake(); setTimeout(() => document.documentElement.classList.add('smooth'), 50); });
+    window.addEventListener('pointermove', (e) => {
+        if (still) return;
+        mouse.tx = e.clientX; mouse.ty = e.clientY;
+        if (!mouse.on) { mouse.x = mouse.tx; mouse.y = mouse.ty; }
+        mouse.on = true; wake();
+    }, { passive: true });
+    const pointerGone = () => { if (mouse.on) { mouse.on = false; wake(); } };
+    /* A finger lifting is the pointer leaving: otherwise a phone keeps a ring on screen and the
+       loop awake after the touch is over. */
+    window.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') pointerGone(); }, { passive: true });
+    window.addEventListener('pointercancel', pointerGone, { passive: true });
+    document.documentElement.addEventListener('pointerleave', pointerGone, { passive: true });
+    window.addEventListener('blur', pointerGone);
+    window.addEventListener('pointerdown', (e) => {
+        if (still) return;
+        ripples.push({ x: e.clientX, y: e.clientY, r: 10, s: 1 }); wake();
+    }, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) { cancelAnimationFrame(raf); raf = null; } else wake();
+    });
+
+    /* for tests and for measuring on a real machine: the cost of one frame, and the live state */
+    window.__hcField = {
+        bench(chapter) {
+            const keep = p; if (chapter != null) p = chapter;
+            const t0 = performance.now();
+            for (let i = 0; i < 300; i++) { step(t0 + i * 16); draw(); }
+            const ms = (performance.now() - t0) / 300;
+            p = keep; snap(); draw();
+            return { dots: nodes.length, msPerFrame: +ms.toFixed(3) };
+        },
+        state() { return { dots: nodes.length, p: +p.toFixed(3), running: !!raf, pointer: mouse.on, still: still }; },
+        target(i) { const [c, c2, t] = blend(), A = F[c][i], B = F[c2][i]; return [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t]; },
+        node(i) { return [nodes[i].x, nodes[i].y]; },
+    };
+
+    lastW = window.innerWidth; lastH = window.innerHeight;
+    build();
+    draw();
+    wake();
 })();
 </script>
 <script>
