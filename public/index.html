@@ -289,6 +289,27 @@ footer a:hover { color: var(--fg-mid); }
     .m .fig { width: 100%; margin-right: 0; }
     .strip div { padding-right: 18px; margin-right: 18px; }
 }
+
+/* ═══ feedback form (#feedback) ═══ */
+.fb { margin-top: 22px; display: grid; gap: 7px; }
+.fb label { font-size: 13.5px; color: var(--fg-mid); margin-top: 9px; }
+.fb label span { color: var(--fg-dim); }
+.fb textarea, .fb input { width: 100%; font: 14.5px/1.55 var(--sans); color: var(--fg); background: var(--bg-inset);
+    border: 1px solid var(--line); border-radius: 6px; padding: 11px 13px; }
+.fb textarea { resize: vertical; min-height: 128px; }
+.fb textarea::placeholder, .fb input::placeholder { color: var(--fg-faint); }
+.fb textarea:focus, .fb input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(122,162,247,.14); }
+.fb .fb-trap { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+.fb .fb-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
+.fb .fb-send { font: 600 14px/1 var(--sans); color: var(--fg); background: var(--accent-deep); border: 1px solid var(--accent);
+    border-radius: 6px; padding: 11px 18px; cursor: pointer; }
+.fb .fb-send:hover { background: #34477a; }
+.fb .fb-send[disabled] { opacity: .55; cursor: progress; }
+.fb .fb-status { margin: 0; font-size: 14px; color: var(--fg-mid); }
+.fb .fb-status[data-kind=ok] { color: var(--good); }
+.fb .fb-status[data-kind=bad] { color: #f0a35e; }
+.fb .fb-note { margin: 10px 0 0; font-size: 12.5px; color: var(--fg-dim); }
+.fb .fb-note a { color: var(--fg-mid); border-bottom: 1px solid var(--accent-deep); }
 </style>
 </head>
 <body>
@@ -317,6 +338,8 @@ footer a:hover { color: var(--fg-mid); }
                 <a href="#proof" class="hide-sm">Demo</a>
                 <a href="/start" class="hide-sm">Start</a>
                 <a href="/docs" class="hide-sm">Docs</a>
+                <a href="#feedback" class="hide-sm">Feedback</a>
+                <a href="https://discord.gg/qzmRKUVKYC" class="hide-sm">Discord</a>
                 <a href="#install" class="go">Install</a>
             </nav>
         </div>
@@ -688,6 +711,38 @@ footer a:hover { color: var(--fg-mid); }
     </div>
 </div>
 
+<!-- ═══ 08 feedback ═══ -->
+<div class="row" id="feedback">
+    <div class="t"><b>08</b><i>feedback</i></div>
+    <div class="rule"></div>
+    <div class="c">
+        <p class="kicker">Early access</p>
+        <h2>Tried it? Tell us what you think.</h2>
+        <p>What worked, what broke, what you wish it did. Good or bad, it all helps, and the founder
+           reads every message.</p>
+        <form class="fb" id="fb" novalidate>
+            <label for="fb-message">Your feedback</label>
+            <textarea id="fb-message" name="message" rows="5" maxlength="1500" required
+                      placeholder="It broke when… / I wish it could… / I'd use it for…"></textarea>
+            <label for="fb-contact">How can we reach you? <span>Optional: an email or a Discord name.</span></label>
+            <input id="fb-contact" name="contact" type="text" maxlength="200" autocomplete="email"
+                   placeholder="you@example.com">
+            <div class="fb-trap" aria-hidden="true">
+                <label for="fb-trap">Leave this empty</label>
+                <input id="fb-trap" name="hc_trap" type="text" tabindex="-1" autocomplete="off">
+            </div>
+            <div class="fb-row">
+                <button type="submit" class="fb-send">Send feedback</button>
+                <p class="fb-status" id="fb-status" role="status" aria-live="polite"></p>
+            </div>
+            <p class="fb-note">Only what you type here is sent, to a private Discord channel the founder
+               reads. No cookies, no tracking. <a href="/privacy">Privacy</a></p>
+        </form>
+        <p style="font-size:14px">Rather talk it through? <a href="https://discord.gg/qzmRKUVKYC"
+           style="color:var(--fg-mid);border-bottom:1px solid var(--accent-deep)">Join the Hivecode Discord →</a></p>
+    </div>
+</div>
+
 </main>
 
 <footer>
@@ -700,6 +755,7 @@ footer a:hover { color: var(--fg-mid); }
                   <a href="/privacy">Privacy</a> &nbsp;·&nbsp;
                   <a href="/terms">Terms</a> &nbsp;·&nbsp;
                   <a href="/recover">Recover a key</a> &nbsp;·&nbsp;
+                  <a href="https://discord.gg/qzmRKUVKYC">Discord</a> &nbsp;·&nbsp;
                   <a href="mailto:support@getgrm.tech">support@getgrm.tech</a></span>
         </div>
     </div>
@@ -840,6 +896,54 @@ footer a:hover { color: var(--fg-mid); }
         if (hasMotion || !isIdle) rafId = requestAnimationFrame(render); else rafId = null;
     }
     resize();
+})();
+</script>
+<script>
+/* Feedback form (#feedback). It says "Sent" only when /api/feedback answers ok:true, which the
+   server gives only after Discord stored the message. On any failure the text stays in the box. */
+(() => {
+    const form = document.getElementById('fb');
+    if (!form) return;
+    const status = document.getElementById('fb-status');
+    const button = form.querySelector('.fb-send');
+    const fallback = ' Your text is still in the box. You can also email support@getgrm.tech.';
+    const say = (text, kind) => { status.textContent = text; status.dataset.kind = kind || ''; };
+    let sending = false;
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (sending) return;
+        const message = form.elements.message.value.trim();
+        if (!message) { say('Write something first.', 'bad'); form.elements.message.focus(); return; }
+        sending = true;
+        button.disabled = true;
+        say('Sending…');
+        try {
+            const answer = await fetch('/api/feedback', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    message,
+                    contact: form.elements.contact.value.trim(),
+                    hc_trap: form.elements.hc_trap.value,
+                    page: location.pathname,
+                }),
+                signal: 'timeout' in AbortSignal ? AbortSignal.timeout(15000) : undefined,
+            });
+            let data = null;
+            try { data = await answer.json(); } catch {}
+            if (answer.ok && data && data.ok === true) {
+                form.reset();
+                say('Sent. Thank you!', 'ok');
+            } else {
+                say(((data && data.error) || 'Not sent.') + fallback, 'bad');
+            }
+        } catch {
+            say('Not sent: the connection dropped.' + fallback, 'bad');
+        } finally {
+            sending = false;
+            button.disabled = false;
+        }
+    });
 })();
 </script>
 </body>
