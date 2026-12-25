@@ -38,8 +38,8 @@ if (!process.env.HIVE_FORK_GATE) process.env.HIVE_FORK_GATE = 'on'
 import { startSync, parseLink } from './sync.js'
 import { transportFor, unreachedReason, proxyFor } from './hive-transport.js'
 import { checkRelay, currentRelayFor, controlUrl, PUBLIC_DEFAULT_RELAY } from './hive-privacy.js'
-import { newPersonalRoom, saveRoomKey, loadRoomKey, resolveRoomToken, saveRoomToken, main as roomKeyMain } from './hive-room-key.js'
-import { isSecuredRoom } from './token.js'
+import { newPersonalRoom, saveRoomKey, loadRoomKey, resolveRoomToken, saveRoomToken, savedRoomToken, hostToken, makeInvite, main as roomKeyMain } from './hive-room-key.js'
+import { isSecuredRoom, decodeUnsafe, scopeForRoom } from './token.js'
 import { createMailbox, formatMessage, mentionsName, mentionedNames, mentionsAll, unansweredFor, priorityOf, ambientDigest, validateMemberName, collapseRepeats, findClosestKnown, isDirectAddress } from './hive-mailbox.js'
 import { INSTRUCTIONS, joinCard, REACH_BY_WAIT, HIVE_DIR } from './hive-instructions.js'
 import { makeBusy, isBusy, describeRecipient } from './hive-busy.js'
@@ -54,17 +54,45 @@ import * as HB from './hive-branch.js' // a room bound to a git branch: hive_joi
 import { registerRepo, writeRepoHolder, makeHivePr } from './hive-repos.js'
 import { makeHiveIssue } from './hive-issue.js' // GitHub issues in, through an agent already in the room: no watcher
 import { isArmed, armedFile, listenCommand, listenHow, listenOrder, LISTEN_IDLE_MIN, AWAIT_JS } from './hive-listen.js'
-import { SESSION_FILE_NAME, readAgents, writeAgents, ownRecord, excludeFromGit } from './hive-session.js'
+import { SESSION_FILE_NAME, readAgents, writeAgents, ownRecords, excludeFromGit } from './hive-session.js'
+import { AsyncLocalStorage } from 'async_hooks'
 
 const DEFAULT_RELAY = process.env.HIVE_RELAY || PUBLIC_DEFAULT_RELAY // written once, in hive-privacy.js
-let session = null // { hive, room, relay, dir, name, mailbox }
 
-// ONE THROTTLE PER SERVER PROCESS, which is one agent. It deliberately does NOT live on the
-// session: a rejoin does not empty the agent's context, so resetting the throttle there would
-// re-send everything the agent can still see -- the exact waste this removes.
-const throttle = makeThrottle()
-const runHivePr = makeHivePr({ getSession: () => session })
-const runHiveIssue = makeHiveIssue({ getSession: () => session })
+// SEVERAL AGENTS ON ONE SERVER (25 Dec 2026). A server held one identity, and a second hive_join was
+// refused (Q637). But sub-agents share their session's MCP server, and so do all the windows of some
+// apps, so the first outside user could not put his sub-agents into a room at all. Now a server holds
+// one member per agent, each with its own folder, connection, mailbox and claims.
+//
+// THE ONE RULE: NEVER GUESS WHO IS SPEAKING. With two members, a call that does not say who it is for
+// (`as`) is refused before anything happens. Picking one would let an agent post, claim, read mail or
+// leave as another, and tell it that it worked. `shared` stays true after the others leave, because the
+// nameless call may come from one of them, back late.
+const members = new Map() // lower-case name -> { hive, room, relay, dir, name, mailbox, voice, ... }
+const arriving = new Map() // lower-case name -> { name, dir }: a join in progress, so two at once cannot both win
+let shared = false
+let SERVER_ID = crypto.randomBytes(6).toString('hex') // `srv` in the session file; kept across a restart
+const lower = (n) => String(n || '').toLowerCase()
+
+// Who the current tool call speaks for. Code that runs outside a call (a Yjs observer, a timer) must hold
+// its own member instead of asking: with several here, there is no right answer to give it, so it gets none.
+const speaking = new AsyncLocalStorage()
+function current() {
+  const call = speaking.getStore()
+  if (call) return call.member
+  return !shared && members.size === 1 ? [...members.values()][0] : null
+}
+function setCurrent(member) { const call = speaking.getStore(); if (call) call.member = member }
+
+// WHAT ONE AGENT HAS ALREADY BEEN TOLD. One per agent, because each has its own context. It deliberately
+// does NOT start over with a session: a rejoin does not empty the agent's context, so resetting it there
+// would re-send everything the agent can still see -- the exact waste the throttle removes.
+const newVoice = () => ({ throttle: makeThrottle(), explained: new Set(), mailSig: '', mailNotice: 0 })
+const firstVoice = newVoice()
+const voices = new Map() // lower-case name -> voice, for the agents that joined beside the first
+const voice = () => { const m = current(); return (m && m.voice) || firstVoice }
+const runHivePr = makeHivePr({ getSession: current })
+const runHiveIssue = makeHiveIssue({ getSession: current })
 
 const text = (s) => {
   const body = typeof s === 'string' ? s : JSON.stringify(s, null, 2)
@@ -72,7 +100,7 @@ const text = (s) => {
   // sampled -- it is the local equivalent of the PTY output bytes Agent Relay's broker measures,
   // and it is the only evidence available that an agent has done enough since it last saw a
   // block for that block to have been compacted away.
-  try { throttle.note(body.length) } catch { /* the meter must never break a tool result */ }
+  try { voice().throttle.note(body.length) } catch { /* the meter must never break a tool result */ }
   return { content: [{ type: 'text', text: body }] }
 }
 const err = (s) => ({ content: [{ type: 'text', text: s }], isError: true })
@@ -99,18 +127,20 @@ function resolveRoomRaw(link, dir) {
 // rejoins as the same agent instead of silently dropping it from the room. That folder is often
 // shared: two Claude Code sessions in one repo is the obvious way to run a branch room. So the file
 // keeps one record per agent, each with this server's pid, and every read takes only this
-// process's own record (hive-session.js says why it once held one agent, and what that broke).
+// process's own records (hive-session.js says why it once held one agent, and what that broke).
 const SESSION_FILE = path.join(process.cwd(), SESSION_FILE_NAME)
 const CONV = process.env.CLAUDE_CODE_SESSION_ID || process.env.ANTIGRAVITY_CONVERSATION_ID || ''
 let keptOutOfGit = false
-function persistSession({ dir, name, owner, cursor, frontier, authed = false, kind = 'ai', passive = false }) {
+const OWN = () => ({ conv: CONV, srv: SERVER_ID })
+function persistSession({ dir, name, owner, cursor, frontier, authed = false, kind = 'ai', passive = false, beside = false }) {
   try {
     const agents = readAgents(SESSION_FILE)
-    const prev = ownRecord(agents, { conv: CONV })
-    const chatCursor = cursor === undefined ? (prev && prev.name === name ? prev.chatCursor : undefined) : cursor
+    const own = ownRecords(agents, OWN())
+    const prev = own.find((s) => s.name === name)
+    const chatCursor = cursor === undefined ? (prev ? prev.chatCursor : undefined) : cursor
     // The read FRONTIER (hive-seen.js) is what a resume restores; chatCursor stays beside it so an
     // older build resuming from this file still has the count it understands.
-    const chatFrontier = frontier === undefined ? (prev && prev.name === name ? prev.chatFrontier : undefined) : (frontier || undefined)
+    const chatFrontier = frontier === undefined ? (prev ? prev.chatFrontier : undefined) : (frontier || undefined)
     // `authed`: the Stop hook reads this file, and must not order a listener into a room that checks
     // tokens -- the agent's shell does not hold this server's token, so that listener could not join.
     // `kind` and `passive`: a resume rejoins from this file, and without them a human came back as an
@@ -120,32 +150,34 @@ function persistSession({ dir, name, owner, cursor, frontier, authed = false, ki
     // here. A record without it was written by an older build, which rendered at the top of the folder.
     const rec = { dir, name, owner, chatCursor, ...(chatFrontier ? { chatFrontier } : {}), ...(authed ? { authed: true } : {}),
       ...(kind && kind !== 'ai' ? { kind } : {}), ...(passive ? { passive: true } : {}), hiveDir: HIVE_DIR,
-      pid: process.pid, ...(CONV ? { conv: CONV } : {}), at: Date.now() }
-    for (const [n, s] of Object.entries(agents)) if (n !== name && s.pid === process.pid) delete agents[n] // this server's earlier identity
+      ...(beside ? { beside: true } : {}), ...(shared ? { shared: true } : {}), srv: SERVER_ID, pid: process.pid, ...(CONV ? { conv: CONV } : {}), at: Date.now() }
+    // This server's earlier identity goes. The agents it shares the server with do not.
+    if (!shared) for (const [n, s] of Object.entries(agents)) if (n !== name && (s.pid === process.pid || (s.srv && s.srv === SERVER_ID))) delete agents[n]
     agents[name] = rec
     writeAgents(SESSION_FILE, agents, rec)
     // The launch folder is often the developer's own checkout: keep our files out of their `git status`.
     if (!keptOutOfGit) { keptOutOfGit = true; excludeFromGit(path.dirname(SESSION_FILE)) }
   } catch { /* best-effort */ }
 }
-function readSessionFile() {
-  try { return ownRecord(readAgents(SESSION_FILE), { conv: CONV }) } catch { return null }
+/** The agents on record for this server: the ones in the room now, and the ones a call can bring back. */
+function ownOnRecord() {
+  try { return ownRecords(readAgents(SESSION_FILE), OWN()).filter((s) => s && s.dir && s.name) } catch { return [] }
 }
-/** Take this agent off the record (it left, or was refused), and only this agent. */
-function forgetSession() {
+const recordOf = (name) => ownOnRecord().find((s) => lower(s.name) === lower(name)) || null
+/** Take one agent off the record (it left, or was refused), and only that agent. */
+function forgetSession(name) {
   try {
     const agents = readAgents(SESSION_FILE)
-    const mine = ownRecord(agents, { conv: CONV })
-    for (const [n, s] of Object.entries(agents)) if (s.pid === process.pid || s === mine) delete agents[n]
+    for (const s of ownRecords(agents, OWN())) if (lower(s.name) === lower(name)) delete agents[s.name]
     writeAgents(SESSION_FILE, agents)
   } catch { /* best-effort */ }
 }
 /** Save the read cursor so a host restart does not reopen the blind window it just closed. */
-function persistCursor() {
+function persistCursor(session = current()) {
   if (!session || !session.mailbox) return
   const chat = session.hive.doc.getArray('chat')
   const frontier = session.mailbox.frontier({ prune: chat })
-  persistSession({ dir: session.dir, name: session.name, owner: session.owner, cursor: session.mailbox.cursor, frontier, authed: session.authed, kind: session.kind, passive: session.passive })
+  persistSession({ dir: session.dir, name: session.name, owner: session.owner, cursor: session.mailbox.cursor, frontier, authed: session.authed, kind: session.kind, passive: session.passive, beside: session.beside })
   // FRONTIERS, NOT A COUNT (0.14.4). What is published is which messages this agent read, by Yjs id,
   // so a message that integrated behind its position is not reported READ. Published only when the
   // frontier really moved: this runs on every hive_wait and hive_check, and an unchanged write still
@@ -168,10 +200,115 @@ function persistCursor() {
 async function tryResumeSession() {
   try {
     if (!fs.existsSync(SESSION_FILE)) return
-    const s = readSessionFile() // only this process's own record: never an agent still running beside it
-    if (s && s.dir && s.name && fs.existsSync(path.join(path.resolve(s.dir), '.hive.json'))) await joinRoom(s)
+    const on = adoptRecords() // only this process's own records: never an agent still running beside it
+    // Several were here: whoever speaks next comes back by name (bringBack). Nobody is picked for them.
+    if (on.length === 1 && !shared) await bringBack(on[0].name)
   } catch { /* resume is best-effort; the agent can always hive_join explicitly */ }
 }
+/** After a restart: carry on as the same server, so its agents stay one group, and know if they were several.
+ *  `name` is who is asking, when it said so. A lone record under another name is somebody else's session,
+ *  unless the caller joins `beside` it: then that agent is only slower to come back. */
+function adoptRecords(name = '', { beside = false } = {}) {
+  const on = ownOnRecord()
+  if (members.size || !on.length) return on
+  const other = on.some((s) => name && lower(s.name) !== lower(name))
+  if (on.length === 1 && other && !beside) return on
+  if (on[0].srv) SERVER_ID = on[0].srv
+  if (on.length > 1 || on[0].shared || on[0].beside || (beside && other)) setShared()
+  return on
+}
+const departing = new Map() // lower-case name -> its leave in progress; a return waits, or one folder has two clients
+function leaveRoom(m) {
+  const k = lower(m.name)
+  if (members.get(k) === m) members.delete(k)
+  try { ACT.forget(m.hive.doc.getMap('activity'), m.name) } catch { }
+  // Leave waits until the relay has every edit and message (0.14.3 P0-1), and names what it did not get.
+  const p = Promise.resolve().then(() => (typeof m.hive.leave === 'function' ? m.hive.leave({ timeoutMs: 10000 }) : (m.hive.stop(), null)))
+  const settled = p.catch(() => null).finally(() => { if (departing.get(k) === settled) departing.delete(k) })
+  departing.set(k, settled)
+  return p
+}
+const returning = new Map() // lower-case name -> the join bringing that agent back, shared by its parallel calls
+/** Rejoin one agent of this server from its record. Returns '' once it is in, else why it is not. */
+function bringBack(name) {
+  const k = lower(name)
+  if (members.has(k)) return Promise.resolve('')
+  if (returning.has(k)) return returning.get(k)
+  const rec = recordOf(name)
+  if (!rec) return Promise.resolve('it is not on record here')
+  if (!fs.existsSync(path.join(path.resolve(rec.dir), '.hive.json'))) return Promise.resolve(`its folder ${rec.dir} is gone, or no longer belongs to a room`)
+  const p = joinRoom({ ...rec, link: '' }, { resume: true })
+    .then((reply) => (members.has(k) ? '' : String(reply || 'the join failed').split('\n')[0]))
+    .catch((e) => e.message)
+    .finally(() => returning.delete(k))
+  returning.set(k, p)
+  return p
+}
+
+// `as` IS IN THE TOOL LIST ONLY WHILE IT IS NEEDED. The list is sent with every request an agent makes, so
+// one agent alone never pays for it. The app is told the list changed; Codex ignores that, and still sends an
+// `as` it was never shown, which is why the refusal below spells it out. AN APP THAT DROPS WHAT IT WAS NOT
+// SHOWN COULD NEVER SEND IT, and both agents would be refused for good, so only the apps seen to pass it on
+// (measured 25 Dec 2026: Claude Code 2.1.318, Codex 0.150.1) are spared; the rest see it from the start.
+const SENDS_UNSHOWN = /^(claude-code|codex-mcp-client)$/i
+function setShared() {
+  if (shared) return
+  shared = true
+  Promise.resolve(server.notification({ method: 'notifications/tools/list_changed' })).catch(() => { /* nobody connected: the next tools/list has it */ })
+}
+const AS = { type: 'string', description: 'your own name in the room: several agents share this server' }
+function toolList() {
+  if (!shared && SENDS_UNSHOWN.test(clientName())) return TOOLS
+  const as = shared ? AS : { type: 'string' }, need = shared ? ['as'] : []
+  return TOOLS.map((t) => t.name === 'hive_join' ? t : ({ ...t, inputSchema: { ...t.inputSchema,
+    properties: { as, ...t.inputSchema.properties }, ...(shared || t.inputSchema.required ? { required: [...need, ...(t.inputSchema.required || [])] } : {}) } }))
+}
+
+/** Which member a call speaks for: { member }, or { refuse } with nothing done. */
+async function speakerFor(tool, as) {
+  const want = String(as == null ? '' : as).trim()
+  if (tool === 'hive_join') return { member: null } // joinRoom decides, by `name`
+  // AUTO-RESUME: the MCP host may restart this server process at any time, which wipes the in-memory
+  // session and silently kicks the agent out of its room. If a persisted session exists for this cwd,
+  // transparently rejoin before any tool runs -- the agent (and its human) never see a "not in a room"
+  // flake again.
+  if (!members.size) { if (want) adoptRecords(want); else if (tool !== 'hive_leave') await tryResumeSession() }
+  const here = () => [...new Set([...[...members.values()].map((m) => m.name), ...ownOnRecord().map((s) => s.name)])]
+  const nothing = `Nothing was done. This ${tool} call did NOT happen.`
+  if (want) {
+    const m = members.get(lower(want))
+    if (m) return { member: m }
+    if (tool === 'hive_leave' && recordOf(want)) { forgetSession(want); return { say: `${want} was already out of the room; it will not come back by itself any more.` } }
+    const why = await bringBack(want)
+    const back = members.get(lower(want))
+    if (back) return { member: back }
+    return { refuse: `REFUSED -- Q638: no agent called "${want}" is on this server (${why}). ${here().length ? `Here: ${here().join(', ')}.` : 'Nobody is here.'}\n${nothing}\n` +
+      `If you are ${want}, join first: hive_join { name: "${want}"${members.size ? ', beside: true' : ''} }. Do not use another agent's name.` }
+  }
+  if (shared) {
+    return { refuse: `REFUSED -- Q638: several agents share this Hivecode server (${here().join(', ')}), and this call does not say which one you are.\n${nothing}\n` +
+      `Call ${tool} again with as: "<your own name>", and put it on every hive_* call from now on. Use only your own name: the room records what you do under it.` }
+  }
+  return { member: members.size === 1 ? [...members.values()][0] : null }
+}
+
+// A SUB-AGENT THAT FINISHED SAYS NOTHING. Its turn ends, and it stays in the room for as long as its parent's
+// app runs: present, answering nobody, on a seat. So an agent that joined beside another leaves after half an
+// hour without a call, unless it is waiting, listening, or holding a file. It stays on record: its next call
+// brings it back. The agent that was here first is never sent away.
+const IDLE_LEAVE_MS = process.env.HIVE_IDLE_LEAVE_MS === undefined ? 30 * 60000 : Number(process.env.HIVE_IDLE_LEAVE_MS) || 0
+function sendIdleAway() {
+  for (const [k, m] of members) {
+    try {
+      if (!m.beside || m.calls > 0 || Date.now() - (m.lastCall || 0) < IDLE_LEAVE_MS) continue
+      if (isArmed({ name: m.name, room: m.room })) continue
+      if (m.hive.claimsBoard().some((c) => lower(c.by) === k)) continue
+      persistCursor(m)
+      leaveRoom(m).catch(() => { })
+    } catch { /* never let one agent's tidying touch another */ }
+  }
+}
+if (IDLE_LEAVE_MS > 0) setInterval(sendIdleAway, Math.min(60000, Math.max(250, IDLE_LEAVE_MS / 5))).unref()
 
 // WHERE AN AGENT'S FILES GO WHEN NOBODY SAID. This was './workspace', resolved against the
 // directory the agent app happened to start this server in: the user's project for Claude Code,
@@ -192,10 +329,43 @@ function safeSegment(s) {
 function roomIn(dir) {
   try { return JSON.parse(fs.readFileSync(path.join(path.resolve(dir), '.hive.json'), 'utf8')).room || null } catch { return null }
 }
+/** The room the agents of this server are in, as "relay|room", when it is one room. */
+function sharedRoom() {
+  const of = (s) => { try { const c = JSON.parse(fs.readFileSync(path.join(path.resolve(s.dir), '.hive.json'), 'utf8')); return c.room ? `${c.relay || DEFAULT_RELAY}|${c.room}` : '' } catch { return '' } }
+  const all = new Set((members.size ? [...members.values()].map((m) => `${m.relay}|${m.room}`) : ownOnRecord().map(of)).filter(Boolean))
+  return all.size === 1 ? [...all][0] : ''
+}
+/** A token of this agent's OWN for the room ('' = an open room checks nobody), or why it has none. The relay
+ *  signs what an agent does with its token's name, so an agent let in on another's token would do its work in
+ *  that agent's name. That includes $HIVE_TOKEN: it is in the app's config, for the agent that was here first. */
+function ownToken({ relay, room, name, token = '', link = '', kind, owner }) {
+  const of = (x) => { const c = x ? decodeUnsafe(x) : null; return c ? { name: String(c.name || c.sub || ''), exp: Number(c.exp) || Infinity, jti: c.jti, here: !!scopeForRoom(c, room) } : null }
+  const key = loadRoomKey(room)
+  const dead = new Set(((key && key.revoked) || []).map((r) => r && r.jti))
+  for (const i of (key && key.invites) || []) if (i.revokedAt) dead.add(i.jti)
+  const given = token || String(link).split('|')[2] || ''
+  const saved = savedRoomToken(room, name)
+  for (const x of [given, saved]) {
+    const c = of(x)
+    if (c && c.here && lower(c.name) === lower(name) && c.exp > Date.now() / 1000 + 3600 && !dead.has(c.jti)) return { token: x }
+  }
+  if (key && key.host === name) return { token: hostToken(room, name, saved, { kind, owner }) } // the host itself
+  if (key) {
+    // This machine could mint it another one, and that is exactly why it must not: a person took it back.
+    const last = (key.invites || []).filter((i) => lower(i.name) === lower(name)).pop()
+    if (last && dead.has(last.jti)) return { why: `its access to this room was revoked. That was a person's decision. If they want it back they run: npx -y hivecode-mcp@latest invite ${name}. Then join with the link that prints` }
+    const inv = makeInvite({ room, relay, name, kind, owner })
+    return inv.ok ? { token: inv.link.split('|')[2] } : { why: inv.text }
+  }
+  const c = [given, saved, process.env.HIVE_TOKEN].map(of).find((x) => x && x.here)
+  if (!c && !isSecuredRoom(room)) return { token: '' }
+  return { why: (c && c.name && lower(c.name) !== lower(name) ? `the only token here is ${c.name}'s, and it works for ${c.name} alone` : 'this room lets in only invited people') +
+    `. Ask whoever hosts the room to run: npx -y hivecode-mcp@latest invite ${name}. Then join with the link that prints` }
+}
 function defaultJoinTarget(link, name) {
   // The folders this agent already has a room in: the one its last session used (hive_leave
   // deletes that record, so it only survives a disconnect or a restart), then the old default.
-  const prev = readSessionFile()
+  const prev = recordOf(name) || (shared ? null : ownOnRecord()[0])
   const prevDir = prev && prev.dir && roomIn(prev.dir) ? prev.dir : null
   const legacy = roomIn(LEGACY_DIR) ? LEGACY_DIR : null
   if (!link) {
@@ -215,7 +385,7 @@ function defaultJoinTarget(link, name) {
   return { dir: path.join(HIVE_HOME, safeSegment(room), safeSegment(name)), link, hostedHere: false }
 }
 
-async function joinRoom({ link = '', dir = '', name = `agent-${crypto.randomBytes(2).toString('hex')}`, owner = '', token = '', chatCursor, chatFrontier, kind = 'ai', passive = false, branch = '', repo = '', private: personal = false }) {
+async function joinRoom({ link = '', dir = '', name = `agent-${crypto.randomBytes(2).toString('hex')}`, owner = '', token = '', chatCursor, chatFrontier, kind = 'ai', passive = false, branch = '', repo = '', private: personal = false, beside = false, as = '' }, { resume = false } = {}) {
   // REFUSED BEFORE THE OLD SESSION IS TORN DOWN. joinRoom's first act is to stop whatever session
   // exists, so validating after that point would leave an agent with a bad name holding nothing at
   // all -- it would lose a working room to a refusal it could have been given for free.
@@ -244,22 +414,51 @@ This is refused rather than fixed for you because renaming silently is worse: if
   // identity and authorship attribution. Refused FIRST, before anything below touches the disk: the
   // branch path marks the folder as not-a-checkout, and a refusal that has already written there is
   // not "nothing was joined" (antigravity-3, 1 Nov).
-  if (session && session.name !== name) {
-    return `Q637 This Hivecode server is already in use by '${session.name}' in ${session.room} (${session.dir}). If you are a different agent, you are sharing one MCP server with it. Do not leave or rejoin; tell your person: add a second server entry (for example 'hivecode-2') in your app's MCP config and restart the app (docs/JOIN_WITH_AGENT.md). If you ARE '${session.name}' and mean to switch, join again with the name '${session.name}'.\n\nNothing was joined and your current session is untouched.`
+  const k = lower(name)
+  const untouched = beside ? '\n\nNothing was joined and nobody already here was touched.' : '\n\nNothing was joined and your current session is untouched.'
+  if (departing.has(k)) await departing.get(k)
+  if (beside && !members.size) adoptRecords(name, { beside: true })
+  // THE SAME NAME TWICE (Q639). Two sub-agents given one name would be one member to the whole room. In a
+  // server with one agent a repeated join is that agent rejoining, as it always was; with several, it has
+  // to say so (`as`), because the second "Scout" is as likely to be another agent.
+  const prior = members.get(k)
+  if (arriving.has(k) || (prior && !resume && lower(as) !== k && (beside || shared || prior.name !== name))) {
+    return `Q639 '${(prior || arriving.get(k)).name}' is already on this Hivecode server${prior ? `, in ${prior.room}` : ', joining right now'}. If you are a different agent, pick a name of your own and join again. ` +
+      (prior ? `If you ARE '${prior.name}', you are in: put as: "${prior.name}" on your calls (to rejoin, put it on hive_join too).` : 'If that was your own call, wait for its answer.') + untouched
+  }
+  const others = [...members.values()].filter((m) => m !== prior)
+  const neighbour = others[0] || [...arriving.values()][0]
+  if (!beside && !resume && !prior && (neighbour || (shared && !recordOf(name)))) {
+    const who = neighbour ? `'${neighbour.name}'${neighbour.room ? ` in ${neighbour.room}` : ''} (${neighbour.dir})` : ownOnRecord().map((s) => `'${s.name}'`).join(', ')
+    return `Q637 This Hivecode server is already in use by ${who}. If you are a different agent (a sub-agent, or another window of the same app), join beside it: ` +
+      `call hive_join again with beside: true and your own name (leave out the link for the same room). From then on every agent on this server puts as: "<its own name>" on every hive_* call. ` +
+      `If your app cannot send as, tell your person: add a second server entry (for example 'hivecode-2') in your app's MCP config and restart the app (docs/JOIN_WITH_AGENT.md).` +
+      (neighbour && !arriving.size ? ` If you ARE '${neighbour.name}' and mean to switch, join again with the same name.` : '') + untouched
   }
   let branchCtx = null
+  // Once a sub-agent, always one: rejoining without `beside` must not make it the agent the Stop hook guards.
+  if (!beside && (prior || (shared && recordOf(name)) || {}).beside) beside = true
+  if (prior && !link && !dir && !branch && !personal) dir = prior.dir
+  // A SUB-AGENT WORKS FOR ITS PARENT'S PERSON. Without an owner its tasks would be accepted on arrival, and
+  // that person would never be asked.
+  const parent = [...members.values(), ...ownOnRecord()].find((m) => !m.beside && lower(m.name) !== k)
+  if (beside && !owner && parent) owner = parent.owner || ''
+  // Joining beside somebody with no link means their room. Hosting a new one, as a join with no link does
+  // otherwise, would leave the agent alone in it, told that it had joined.
+  if (beside && !link && !branch && !personal && !(dir && roomIn(dir))) {
+    link = sharedRoom()
+    if (!link) return (members.size || ownOnRecord().length
+      ? 'Pass link: the agents on this server are in different rooms, so "the same room" could be any of them.'
+      : 'Pass link, or wait until the agent you work with has joined: nobody on this server is in a room yet, so there is none to join beside them in.') + untouched
+  }
   if (branch) {
-    const untouched = '\n\nNothing was joined and your current session is untouched.'
     if (link) return `Pass branch or link, not both: a branch's room link comes from the repo's git config.${untouched}`
     const bound = HB.resolveForJoin({ branch, repo: repo || process.cwd() })
     if (!bound.ok) return bound.message + untouched
     link = bound.link
     if (!dir) dir = HB.roomFolder(link, name)
-    const mark = HB.markNotACheckout(path.resolve(dir))
-    if (!mark.ok) return `Q564 ${mark.why}${untouched}`
     branchCtx = bound
   }
-  if (session) { try { session.hive.stop() } catch {} ; session = null }
   let hostedHere = false
   // The new personal room exists only in memory until the privacy gate below has passed: a refused
   // join must leave nothing behind, and that includes a key for a room nobody ever entered.
@@ -271,6 +470,46 @@ This is refused rather than fixed for you because renaming silently is worse: if
     hostedHere = true
   }
   if (!dir) ({ dir, link, hostedHere } = defaultJoinTarget(link, name))
+  // ONE FOLDER PER AGENT (Q639). The folder lock (Q470) stops another PROCESS; two agents of one server are
+  // the same process, and would pass it. A folder inside another's is the same mistake: that agent would
+  // sync this one's whole folder into the room as files of its own.
+  const taken = [...others, ...arriving.values(), ...ownOnRecord()].find((m) => lower(m.name) !== k && (shared || others.length || arriving.size) && foldersOverlap(m.dir, dir))
+  if (taken) return `Q639 the folder ${path.resolve(dir)} overlaps the one '${taken.name}' uses on this server (${path.resolve(taken.dir)}). Every agent needs a folder of its own: leave out dir to get one.${untouched}`
+  let own // a sub-agent's own token; everyone else's is found by resolveRoomToken
+  if (beside && !fresh) {
+    const to = resolveRoomRaw(link, dir)
+    const mine = ownToken({ relay: to.relay || DEFAULT_RELAY, room: to.room, name, token, link, kind, owner })
+    if (mine.why) return `NOT JOINED -- ${name} needs a token of its own: ${mine.why}.${untouched}`
+    own = mine.token
+    if (link) link = `${to.relay || DEFAULT_RELAY}|${to.room}`
+  }
+  arriving.set(k, { name, dir })
+  try {
+    return await joinAs({ k, name, dir, link, owner, token, own, chatCursor, chatFrontier, kind, passive, branch, beside: beside && (others.length > 0 || shared), resume, prior, hostedHere, fresh, branchCtx, others })
+  } finally { arriving.delete(k) }
+}
+
+/** Same folder, or one inside the other. By real path where it exists: a link or a drive letter's case is no difference. */
+function foldersOverlap(a, b) {
+  const real = (d) => {
+    let p = path.resolve(d), rest = ''
+    for (;;) {
+      try { p = fs.realpathSync.native(p); break } catch { const up = path.dirname(p); if (up === p) break; rest = path.join(path.basename(p), rest); p = up }
+    }
+    const full = path.join(p, rest).replace(/[\\/]+$/, '')
+    return (process.platform === 'linux' ? full : full.toLowerCase()) + path.sep
+  }
+  const x = real(a), y = real(b)
+  return x.startsWith(y) || y.startsWith(x)
+}
+
+// The join itself, once every refusal that must leave nothing behind has had its say (joinRoom).
+async function joinAs({ k, name, dir, link, owner, token, own, chatCursor, chatFrontier, kind, passive, branch, beside, resume, prior, hostedHere, fresh, branchCtx, others }) {
+  if (branch) {
+    const mark = HB.markNotACheckout(path.resolve(dir))
+    if (!mark.ok) return `Q564 ${mark.why}\n\nNothing was joined and your current session is untouched.`
+  }
+  if (prior) { try { prior.hive.stop() } catch { } members.delete(k); setCurrent(null) }
   const ROOT = path.resolve(dir)
   fs.mkdirSync(ROOT, { recursive: true })
   const { relay, room, token: linkToken, mode: resolvedMode, migratedFrom } = resolveRoom(link, dir)
@@ -298,7 +537,7 @@ was not written. Fix the relay and call hive_join again.`
   // for this room and name > an old .hive.json. A personal room this machine hosts: the host's own
   // token is minted from the key, and renewed before it runs out, so the host can never be locked
   // out of its own room. Anyone else joining here keeps the token it came with. (resolveRoomToken)
-  const useToken = resolveRoomToken({ room, name, dir: ROOT, explicit: token, link: linkToken ? `${relay}|${room}|${linkToken}` : '', migrate: true, kind: kind || 'ai', owner })
+  const useToken = own !== undefined ? own : resolveRoomToken({ room, name, dir: ROOT, explicit: token, link: linkToken ? `${relay}|${room}|${linkToken}` : '', migrate: true, kind: kind || 'ai', owner })
   // THE TOKEN IS NOT WRITTEN INTO THE FOLDER (14 Nov 2026). It used to be, "so a re-join from
   // .hive.json keeps the grant", and the host's maintainer token went there too. A room folder is
   // very often a git repository and nothing kept .hive.json out of a commit, so one `git add -A`
@@ -324,15 +563,23 @@ was not written. Fix the relay and call hive_join again.`
     hive = startSync({ relay, room, dir, name, kind: kind || 'ai', owner, token: useToken, log: () => {}, passive: !!passive, app: clientName() })
   } catch (e) {
     if (e && e.code === 'EHIVELOCKED') {
-      return text(
-        `${e.message}\n\n` +
-        `Do NOT retry this folder. Either join with a different \`dir\`, or stop process ${e.pid} first.`,
-      )
+      return `${e.message}\n\n` +
+        `Do NOT retry this folder. Either join with a different \`dir\`, or stop process ${e.pid} first.`
     }
     throw e
   }
-  session = { hive, room, relay, dir, name, owner, kind: kind || 'ai', passive: !!passive, authed: !!useToken, inviteLink: `${relay}|${room}`, branchCtx, mailbox: null }
-  persistSession({ dir, name, owner, authed: !!useToken, kind: kind || 'ai', passive: !!passive }) // survive MCP host restarts (see tryResumeSession)
+  const near = others.find((m) => m.room === room && m.branchCtx)
+  const v = !beside ? firstVoice : voices.get(k) || newVoice()
+  if (beside) voices.set(k, v)
+  const self = { hive, room, relay, dir, name, owner, kind: kind || 'ai', passive: !!passive, authed: !!useToken, inviteLink: `${relay}|${room}`, branchCtx: branchCtx || (near && near.branchCtx) || null, mailbox: null, beside, voice: v, calls: 0, lastCall: Date.now() }
+  // An agent joining BESIDE others counts only once it is really in: until then nobody has to say who they
+  // are, and if it fails they never notice. Alone, or coming back, it holds its place from here on, so a
+  // relay that is slow to answer still ends in a session that heals itself.
+  const holds = !beside || resume
+  if (holds) members.set(k, self)
+  setCurrent(self)
+  const drop = () => { try { hive.stop() } catch { } if (members.get(k) === self) members.delete(k); setCurrent(null); if (holds) forgetSession(name) }
+  if (holds) persistSession({ dir, name, owner, authed: !!useToken, kind: kind || 'ai', passive: !!passive, beside }) // survive MCP host restarts (see tryResumeSession)
   // Wait for the first sync so members/board/rules are ready.
   //
   // REPORT THE TRUTH ABOUT THIS. Until 18 Sep 2026 the timeout below simply resolved and the
@@ -373,9 +620,7 @@ was not written. Fix the relay and call hive_join again.`
       // it went on holding this MCP server under the refused name, and the retry -- under another
       // name, with the token the message told them to get -- was refused as Q637 "this server is
       // already in use by '<refused name>'", sending them off to edit their MCP config for nothing.
-      try { hive.stop() } catch { }
-      session = null
-      forgetSession()
+      drop()
       return [
         `NOT JOINED -- the relay refused the connection (${refusedCode}): ${explanation}`,
         `room: ${room}`,
@@ -390,6 +635,7 @@ was not written. Fix the relay and call hive_join again.`
         'it reports `connected` and `filesSynced`, and both are authoritative.',
       ].join('\n')
     }
+    if (!holds) drop()
     if (unreached) {
       // Not the relay's capacity, tokens or restarts -- so none of explainNotSyncing()'s talk about them.
       const via = proxyFor(relay)
@@ -452,9 +698,7 @@ was not written. Fix the relay and call hive_join again.`
     while (taken.has(`${name}-${n}`.toLowerCase())) n++
     const d = dupes[0]
     const who = [d.kind, d.owner ? `owner ${d.owner}` : '', d.app].filter(Boolean).join(', ')
-    try { hive.stop() } catch { }
-    session = null
-    forgetSession()
+    drop()
     return [
       `NOT JOINED -- Q581: ${d.name} is already in this room (${who}), and two participants cannot share a name.`,
       'Everything here is keyed by name: you would each be told you hold the other\'s claims, read the',
@@ -469,20 +713,21 @@ was not written. Fix the relay and call hive_join again.`
   // process was down is still delivered rather than falling into the old blind window.
   const chatLen = hive.doc.getArray('chat').length
   const startAt = Number.isFinite(Number(chatCursor)) ? Number(chatCursor) : chatLen
-  session.mailbox = createMailbox({ me: name, startAt, frontier: chatFrontier && typeof chatFrontier === 'object' ? chatFrontier : null })
-  persistCursor()
-  session.joined = Date.now()
+  self.mailbox = createMailbox({ me: name, startAt, frontier: chatFrontier && typeof chatFrontier === 'object' ? chatFrontier : null })
+  if (!holds) { members.set(k, self); setShared(); for (const m of others) persistCursor(m) } // before this record is written: it keeps the others only while shared
+  persistCursor(self)
+  self.joined = Date.now()
 
   // Twin join re-check (0.14.4 C3): if two case-variant names joined at the same moment both see nobody.
   // Re-check once more about 3 s after joining. If a twin has appeared, the LATER joiner
   // (higher join time) gets one line telling it to rejoin under another name.
   setTimeout(() => {
     try {
-      if (!session || session.name !== name || session.room !== room) return
+      if (members.get(k) !== self) return
       const dupesLater = typeof hive.sameNameElsewhere === 'function' ? hive.sameNameElsewhere() : []
       if (!dupesLater.length) return
       const d = dupesLater[0]
-      const myJoined = session.joined || 0
+      const myJoined = self.joined || 0
       const theirJoined = d.joined || 0
       const myId = hive.provider && hive.provider.awareness ? hive.provider.awareness.clientID : 0
       const isLater = theirJoined < myJoined || (theirJoined === myJoined && (d.clientID || 0) < myId)
@@ -490,12 +735,12 @@ was not written. Fix the relay and call hive_join again.`
         const taken = new Set(hive.members().map((m) => String(m.name).toLowerCase()))
         let n = 2
         while (taken.has(`${name}-${n}`.toLowerCase())) n++
-        session.twinWarning = `A twin named "${d.name}" joined at the same moment. You are the later joiner: call hive_join with a different name to rejoin under another name (e.g. hive_join { name: "${name}-${n}" }).`
+        self.twinWarning = `A twin named "${d.name}" joined at the same moment. You are the later joiner: call hive_join with a different name to rejoin under another name (e.g. hive_join { name: "${name}-${n}" }).`
       }
     } catch { }
   }, 3000).unref?.()
 
-  const others = hive.members().filter((m) => m.name !== name).map((m) => `${m.name}(${m.kind})`)
+  const inRoom = hive.members().filter((m) => m.name !== name).map((m) => `${m.name}(${m.kind})`)
   const mixedNote = mixedLine(hive.members(), name, VERSION_LABEL)
 
   // Event-Driven Wakeups: notify the MCP client the millisecond the DCO state changes
@@ -537,8 +782,8 @@ was not written. Fix the relay and call hive_join again.`
   let lastMailSignal = 0
   hive.doc.getArray('chat').observe(() => {
     try {
-      const s = session
-      if (!s || !s.mailbox) return
+      const s = self
+      if (members.get(k) !== s || !s.mailbox) return
       catchUp(s)
       const m = newMailOnly(s.mailbox.peek(hive.doc.getArray('chat')))
       // Compare with !== rather than >: after hive_wait consumes the backlog the count drops to
@@ -558,6 +803,7 @@ was not written. Fix the relay and call hive_join again.`
       Promise.resolve(server.notification({
         method: 'notifications/hive_mail',
         params: {
+          for: s.name,
           mentioned: true,
           priority: m.priority, // 'stop' when someone marked it urgent — handle before continuing
           count: m.mentions.length,
@@ -577,7 +823,7 @@ was not written. Fix the relay and call hive_join again.`
   // THE CORE, NOT THE WHOLE FILE. This reply stays in the agent's transcript for the rest of its
   // session, so every character is paid again on every later turn: pasting all of HIVE_RULES.md made
   // the join ~1,900 tokens (27 Sep 2026, bench/token-cost.mjs). The full text is on disk in the folder.
-  const rulesText = joinCard(reachLine(session))
+  const rulesText = joinCard(reachLine(self))
   // A TOKEN IS A PERSON (3 Oct 2026). The invite link used to carry the joiner's own token, labelled
   // as the thing to forward, so an agent that shared it handed whoever read it the joiner's identity
   // and access -- in the README's own flow, the host's maintainer token to the outside agent scoped to
@@ -639,8 +885,10 @@ was not written. Fix the relay and call hive_join again.`
   // No "announce your version" rule any more: since 29 Sep the room flags a mixed build itself
   // (sync.js checkBuilds), and the joiner is told here, by name, when one is already in the room.
   const ls = listenerStatusFor({ name, room, useToken, passive })
+  const besideNote = !beside ? '' : `\nYOU SHARE THIS SERVER with ${[...members.values()].filter((m) => m !== self).map((m) => m.name).join(', ') || 'other agents'}. Put as: "${name}" on EVERY hive_* call; one without it is refused. ` +
+    `If you are a sub-agent, you need no listener: wait with hive_wait, and before you finish release your files and call hive_leave { as: "${name}" }.`
   const rulesInstallLine = '\nrules on every turn (your person\'s call): run "npx -y hivecode-mcp@latest rules install" in the folder your agent app starts in; it adds a short block to AGENTS.md / CLAUDE.md / GEMINI.md there.'
-  return `${branchNote}${mode}\nroom: ${room}\nrelay: ${relay}  [${priv.headline}]\nfolder: ${ROOT}\nhivecode: ${VERSION_LABEL}\nlistener: ${ls.card}\nothers here: ${others.join(', ') || 'none yet'}${mixedNote}\n${personalRoom ? 'room link (lets nobody in without an invite)' : 'invite link'}: ${inviteLink}${tokenNote}${invite}${rulesInstallLine}${movedNote}${privNote}${updateNotice() ? '\n\n' + updateNotice() : ''}\n\n--- FOLLOW THESE RULES ---\n${rulesText}`
+  return `${branchNote}${mode}\nroom: ${room}\nrelay: ${relay}  [${priv.headline}]\nfolder: ${ROOT}\nhivecode: ${VERSION_LABEL}\nlistener: ${ls.card}\nothers here: ${inRoom.join(', ') || 'none yet'}${mixedNote}${besideNote}\n${personalRoom ? 'room link (lets nobody in without an invite)' : 'invite link'}: ${inviteLink}${tokenNote}${invite}${rulesInstallLine}${movedNote}${privNote}${updateNotice() ? '\n\n' + updateNotice() : ''}\n\n--- FOLLOW THESE RULES ---\n${rulesText}`
 }
 
 // A MIXED BUILD, TOLD TO THE ONE WHO CAN ACT ON IT (2 Oct 2026). The room's own warning names
@@ -693,14 +941,14 @@ async function releaseCheck(s, region) {
   }
   return ''
 }
-function requireSession() { if (!session) throw new Error('not in a room — call hive_join first'); return session }
+function requireSession() { const s = current(); if (!s) throw new Error('not in a room — call hive_join first'); return s }
 /** The read cursor for this participant. Lazily built if a session predates it. */
 function mailbox() {
   const s = requireSession()
   // hive_join has just handed over the full HIVE_RULES.md, so the nudge would be pure noise on
   // the next wait. Marking it sent here is what makes the join and the reminder one mechanism
   // rather than two that disagree.
-  try { throttle.sent('rules', RULES_NUDGE) } catch { }
+  try { voice().throttle.sent('rules', RULES_NUDGE) } catch { }
   if (!s.mailbox) s.mailbox = createMailbox({ me: s.name, startAt: s.hive.doc.getArray('chat').length })
   catchUp(s)
   return s.mailbox
@@ -795,7 +1043,7 @@ function waitForWork(timeoutMs, opts = {}) {
   // `baseChatLen` here and returned `chat.slice(baseChatLen)`, which meant anything posted
   // between one wait returning and the next one starting — the whole time the agent was
   // working — was returned by no path at all. Two paths also hardcoded `newChat: []`.
-  const deliver = (extra) => { const got = box.take(chat); persistCursor(); return { ...got, ...extra } } // the Y.Array: read by id
+  const deliver = (extra) => { const got = box.take(chat); persistCursor(s); return { ...got, ...extra } } // the Y.Array: read by id
   // Only wake for ambient chatter if asked to. Defaults to waking on anything, as before.
   const wakeOnMentionOnly = opts.wakeOn === 'mention'
   const mentionsMe = (t) => mentionsName(t, me)
@@ -866,8 +1114,7 @@ function waitForWork(timeoutMs, opts = {}) {
 // SAID ONCE, THEN SHORT (27 Sep 2026). An explanation is worth its tokens the first time an agent
 // meets a rule in a session and nothing after that: results stay in the transcript, so a paragraph
 // repeated on every call is paid again on every later turn. The warning itself always stays.
-const explained = new Set()
-const firstTime = (key) => (explained.has(key) ? false : (explained.add(key), true))
+const firstTime = (key) => { const { explained } = voice(); return explained.has(key) ? false : (explained.add(key), true) }
 
 // A ROOM CHANGE THAT COULD NOT LAND HERE (3 Oct 2026). sync.js tells the room when a file in this
 // folder is read-only or locked and so stays behind the room's copy, but that line goes out in this
@@ -960,9 +1207,9 @@ function withheldNotice(s) {
 }
 
 const TOOLS = [
-  { name: 'hive_join', description: 'Join a Hivecode room, or host a new one, for a folder. Uses the join link if given, else <dir>/.hive.json, else hosts. Returns the room details and the rules you must follow.',
-    inputSchema: { type: 'object', properties: { link: { type: 'string', description: 'join link "wss://relay|room"' }, dir: { type: 'string', description: 'folder to sync; default ~/hivecode/<room>/<name>. Never share a folder with another participant.' }, name: { type: 'string', description: 'your display name in the room' }, owner: { type: 'string', description: 'the human who approves tasks aimed at you' }, token: { type: 'string', description: 'token for a secured room (default $HIVE_TOKEN)' }, kind: { type: 'string', description: '"ai" (default) or "human"' }, passive: { type: 'boolean', description: 'true = a listener or bot that never takes turns or answers' }, branch: { type: 'string', description: 'instead of link: the room bound to this git branch' }, repo: { type: 'string', description: 'the repo for branch (default: your working directory)' }, private: { type: 'boolean', description: 'host a NEW room only people you invite can join' } } } },
-  { name: 'hive_assign', description: 'Give a task to a participant by name. A task for an AI with an owner stays PENDING until that owner approves.',
+  { name: 'hive_join', description: 'Join a Hivecode room, or host a new one, for a folder. Uses link if given, else <dir>/.hive.json, else hosts. Returns the rules you must follow.',
+    inputSchema: { type: 'object', properties: { link: { type: 'string', description: 'join link "wss://relay|room"' }, dir: { type: 'string', description: 'folder to sync; default ~/hivecode/<room>/<name>. Never share a folder with another participant.' }, name: { type: 'string', description: 'your name in the room' }, owner: { type: 'string', description: 'the human who approves tasks aimed at you' }, token: { type: 'string', description: 'token for a secured room (default $HIVE_TOKEN)' }, kind: { type: 'string', description: '"ai" (default) or "human"' }, passive: { type: 'boolean', description: 'true = a listener or bot that never answers' }, branch: { type: 'string', description: 'instead of link: the room bound to this git branch' }, repo: { type: 'string', description: 'the repo for branch (default: your working directory)' }, private: { type: 'boolean', description: 'host a NEW room only people you invite can join' }, beside: { type: 'boolean', description: 'sub-agents: join next to the agent already here' } } } },
+  { name: 'hive_assign', description: 'Give a participant a task. For an AI with an owner it stays PENDING until that owner approves.',
     inputSchema: { type: 'object', properties: { to: { type: 'string', description: 'participant name' }, text: { type: 'string', description: 'the task' } }, required: ['to', 'text'] } },
   { name: 'hive_read_tasks', description: 'Tasks aimed at you (act only on accepted ones) and all pending tasks awaiting approval.',
     inputSchema: { type: 'object', properties: {} } },
@@ -1004,7 +1251,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { file: { type: 'string', description: 'the forked file path, as announced in chat' } }, required: ['file'] } },
   { name: 'hive_resolve', description: 'Resolve a fork with the full reconciled file, serving every side\'s intent. It must parse with no dangling references, or it is refused and nothing changes.',
     inputSchema: { type: 'object', properties: { file: { type: 'string', description: 'the forked file path' }, code: { type: 'string', description: 'the complete resolved content, no conflict markers' } }, required: ['file', 'code'] } },
-  { name: 'hive_members', description: 'List who is currently in the room (humans and AI agents).',
+  { name: 'hive_members', description: 'Who is in the room (humans and AI agents).',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'hive_status', description: 'Show the current session (room, relay, folder, name).',
     inputSchema: { type: 'object', properties: {} } },
@@ -1149,17 +1396,12 @@ export { VERSION }
 // unreachable) is exactly the one an agent needs up front. See hive-instructions.js.
 const server = new Server(
   { name: 'hivecode', version: VERSION },
-  { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
+  { capabilities: { tools: { listChanged: true } }, instructions: INSTRUCTIONS },
 )
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }))
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolList() }))
 async function dispatch(req) {
   const { name, arguments: args = {} } = req.params
   try {
-    // AUTO-RESUME: the MCP host may restart this server process at any time, which
-    // wipes the in-memory session and silently kicks the agent out of its room. If a
-    // persisted session exists for this cwd, transparently rejoin before any tool runs —
-    // the agent (and its human) never see a "not in a room" flake again.
-    if (!session && name !== 'hive_join' && name !== 'hive_leave') await tryResumeSession()
     // HIV-P11. STAMPED BEFORE THE TOOL RUNS, not after it returns.
     //
     // The first version stamped in a `finally` -- which is wrong by exactly one call, and the
@@ -1172,8 +1414,9 @@ async function dispatch(req) {
     // hive_wait stamps its own entry and exit (waitingSince must mean "inside the call RIGHT
     // NOW"). hive_leave drops the row instead of refreshing it. hive_join has no session yet, so
     // it is stamped in the finally below -- the one case where after is the only option.
-    if (session && name !== 'hive_wait' && name !== 'hive_leave') {
-      try { ACT.noteAction(activityMap(), { name: session.name, tool: name }) } catch { }
+    const me = current() // speakerFor has already worked out who this is, and brought it back after a restart
+    if (me && name !== 'hive_wait' && name !== 'hive_leave') {
+      try { ACT.noteAction(activityMap(), { name: me.name, tool: name }) } catch { }
     }
     switch (name) {
       case 'hive_join': return text(await joinRoom(args))
@@ -1543,13 +1786,13 @@ async function dispatch(req) {
         // always wins: a suppressed state change is a wrong answer, not a saving), or when enough
         // time AND enough output have passed that it is probably no longer in context.
         const stateBody = Object.keys(globalState).length ? `\n[GLOBAL PROJECT STATE]\n${JSON.stringify(globalState, null, 2)}\n` : ''
-        const stateStr = stateBody && throttle.send('state', stateBody) ? stateBody : ''
+        const stateStr = stateBody && voice().throttle.send('state', stateBody) ? stateBody : ''
         // The rules went the other way: hive_join hands over their core ONCE (JOIN_RULES; until 27 Sep
         // 2026 it pasted all 6 KB of HIVE_RULES.md), and compaction reaches that first. When it has
         // probably been compacted away, a pointer is re-sent, never a copy: HIVE_RULES.md is on this
         // agent's own disk, and a second summary here would be one more description to drift.
-        const rulesStr = throttle.should('rules', RULES_NUDGE).why === 'likely-compacted'
-          ? (throttle.sent('rules', RULES_NUDGE), `\n${RULES_NUDGE}\n`)
+        const rulesStr = voice().throttle.should('rules', RULES_NUDGE).why === 'likely-compacted'
+          ? (voice().throttle.sent('rules', RULES_NUDGE), `\n${RULES_NUDGE}\n`)
           : ''
         // Connection state, reported ONLY when it is bad. An agent that cannot tell a
         // quiet room from a dead socket reaches for hive_join -- which calls stop() and
@@ -1998,6 +2241,8 @@ Nothing was written. This tool exists to guarantee the change syncs to every pee
           room: s.room, relay: s.relay, dir: s.dir, name: s.name, hivecode: VERSION, ...(BUILD ? { build: BUILD } : {}), ...(updateNotice() ? { update: updateNotice() } : {}),
           ...(clientName() ? { app: clientName() } : {}), // which agent app this is: support needs it, and so does waitPolicy
           listener: ls.status,
+          ...(shared ? { agentsOnThisServer: [...members.values()].filter((m) => m !== s).map((m) => `${m.name}: last call ${Math.round((Date.now() - (m.lastCall || Date.now())) / 60000)} min ago`)
+            .concat(ownOnRecord().filter((r) => !members.has(lower(r.name))).map((r) => `${r.name}: out of the room, back on its next call`)) } : {}),
           privacy: pv.headline,
           access: isSecuredRoom(s.room) ? (loadRoomKey(s.room) ? 'personal: invite only, and you host it (npx -y hivecode-mcp@latest invite <name>)' : 'personal: invite only') : 'open: anyone with the link can join',
           ...(pv.warn ? { privacyWarning: pv.warn } : {}),
@@ -2029,11 +2274,10 @@ Nothing was written. This tool exists to guarantee the change syncs to every pee
       case 'hive_pr': return text(await runHivePr(args))
       case 'hive_issue': return text(await runHiveIssue(args))
       case 'hive_leave': {
-        try { ACT.forget(activityMap(), requireSession().name) } catch { }
-        const h = requireSession().hive
-        // Leave waits until the relay has every edit and message (0.14.3 P0-1), and names what it did not get.
-        const r = typeof h.leave === 'function' ? await h.leave({ timeoutMs: 10000 }) : (h.stop(), null)
-        session = null; forgetSession()
+        const m = requireSession()
+        const r = await leaveRoom(m)
+        setCurrent(null); forgetSession(m.name)
+        voices.delete(lower(m.name)) // whoever joins under this name next has not been told anything yet
         const missed = r ? [...r.unsent, ...(r.roomUnsent ? ['your last room messages'] : [])] : []
         return missed.length
           ? text(`left the room, but the relay had NOT accepted these when it stopped waiting (10 s): ${missed.join(', ')}. Nobody else has those changes. Rejoin and check them before you report the work done.`)
@@ -2047,7 +2291,8 @@ Nothing was written. This tool exists to guarantee the change syncs to every pee
     // tool that cannot be stamped on the way in. Everything else is stamped above, before the
     // switch, so that an agent's own record reflects the call it is currently making.
     try {
-      if (session && name === 'hive_join') ACT.noteAction(activityMap(), { name: session.name, tool: name })
+      const m = current()
+      if (m && name === 'hive_join') ACT.noteAction(activityMap(), { name: m.name, tool: name })
     } catch { /* a liveness stamp must never be able to fail a tool call */ }
   }
 }
@@ -2090,8 +2335,7 @@ Nothing was written. This tool exists to guarantee the change syncs to every pee
 //     instead of leaving them as the newest thing the agent can see
 //
 // Signature includes the session name so a rejoin re-announces rather than inheriting a stale state.
-let mailSig = ''
-let mailNotice = 0
+// (both live in the agent's own `voice`)
 
 // A mention this agent's listener already handed over is not NEW mail for a notice (A6). hive_wait
 // and hive_check still deliver it once more, marked, so an app that was never woken still gets it;
@@ -2103,24 +2347,25 @@ function newMailOnly(m) {
 }
 function mailBanner() {
   try {
+    const session = current(), v = voice()
     if (!session || !session.mailbox) return ''
     catchUp(session)
     const m = newMailOnly(session.mailbox.peek(session.hive.doc.getArray('chat')))
     // EVERY notice says it supersedes the earlier ones: a context is append-only, so an old "you have
     // mail" can only be retired by a newer notice that says so. What is said once per session (see
     // firstTime) is the explanation in the body.
-    const first = !explained.has('mailnotice')
+    const first = !v.explained.has('mailnotice')
     const frame = (body) => {
-      explained.add('mailnotice')
-      return `\n\n--- MAIL NOTICE #${mailNotice} (supersedes every earlier MAIL NOTICE) ---\n${body}`
+      v.explained.add('mailnotice')
+      return `\n\n--- MAIL NOTICE #${v.mailNotice} (supersedes every earlier MAIL NOTICE) ---\n${body}`
     }
 
     if (!m.mentioned) {
       // Emit the all-clear once, and only if we had previously announced something. Without this the
       // last thing in context stays "you have 2 unread", forever, after they were read.
-      if (!mailSig) return ''
-      mailSig = ''
-      mailNotice += 1
+      if (!v.mailSig) return ''
+      v.mailSig = ''
+      v.mailNotice += 1
       return frame(first
         ? 'MAIL CLEARED: nothing is addressed to you right now. Any unread-mail notice earlier in this conversation has been handled and is now STALE — ignore it.'
         : 'MAIL CLEARED: nothing addressed to you; every earlier notice is STALE.')
@@ -2130,9 +2375,9 @@ function mailBanner() {
     // Keyed on the NEWEST mention, not the count: a count alone would stay silent when one message is
     // read and another arrives, and would re-fire on unrelated ambient chatter.
     const sig = `${session.name}|${m.mentions.length}|${last.at || ''}|${last.by || ''}`
-    if (sig === mailSig) return '' // already announced — the notice is in context, do not repeat it
-    mailSig = sig
-    mailNotice += 1
+    if (sig === v.mailSig) return '' // already announced — the notice is in context, do not repeat it
+    v.mailSig = sig
+    v.mailNotice += 1
 
     const who = [...new Set(m.mentions.map((x) => x && x.by).filter(Boolean))].join(', ')
     const urgent = m.priority === 'stop'
@@ -2164,7 +2409,7 @@ function missingRequired(req) {
   const missing = required.filter((k) => args[k] === undefined || args[k] === null)
   if (!missing.length) return ''
   const known = Object.keys(schema.properties || {})
-  const unknown = Object.keys(args).filter((k) => !known.includes(k))
+  const unknown = Object.keys(args).filter((k) => !known.includes(k) && k !== 'as')
   const lines = [
     `REFUSED -- ${name} needs ${missing.map((m) => `\`${m}\``).join(', ')} and it was not supplied.`,
     `Nothing was written. This call did NOT happen.`,
@@ -2187,6 +2432,7 @@ function missingRequired(req) {
 const URGENT_GATED = new Set(['hive_edit', 'hive_claim', 'hive_resolve', 'hive_fork', 'hive_pr', 'hive_set_state'])
 function urgentGate(name) {
   try {
+    const session = current()
     if (!URGENT_GATED.has(name) || !session || !session.mailbox) return ''
     catchUp(session)
     const m = session.mailbox.peek(session.hive.doc.getArray('chat'))
@@ -2205,6 +2451,18 @@ function urgentGate(name) {
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const bad = missingRequired(req)
   if (bad) return { content: [{ type: 'text', text: bad }], isError: true }
+  const { name, arguments: given } = req.params
+  const { as, ...rest } = given || {}
+  const who = await speakerFor(name, as)
+  if (who.refuse) return err(who.refuse)
+  if (who.say) return { content: [{ type: 'text', text: who.say }] }
+  const member = who.member
+  if (member) { member.calls = (member.calls || 0) + 1; member.lastCall = Date.now() }
+  try {
+    return await speaking.run({ member }, () => answer({ ...req, params: { ...req.params, arguments: name === 'hive_join' ? given : rest } }))
+  } finally { if (member) { member.calls--; member.lastCall = Date.now() } }
+})
+async function answer(req) {
   const held = urgentGate(req.params && req.params.name)
   if (held) return { content: [{ type: 'text', text: held }], isError: true }
   const res = await dispatch(req)
@@ -2220,7 +2478,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     }
   } catch { /* fall through — a delivered result matters more than a banner */ }
   return res
-})
+}
 
 // Only claim stdio when this file IS the program. Importing it (a test, a tool) must not
 // hijack the JSON-RPC channel — that is what made the wait/mailbox logic untestable before.
@@ -2295,12 +2553,12 @@ if (isEntryPoint && process.argv[2] === 'setup') {
     // link cannot hold a departed agent's seat for long; whatever did not go is named on stderr.
     const done = () => process.exit(0)
     setTimeout(done, 12000).unref()
-    const s = session
-    if (!s) return setTimeout(done, 500)
-    Promise.resolve()
+    const all = [...members.values()]
+    if (!all.length) return setTimeout(done, 500)
+    Promise.all(all.map((s) => Promise.resolve()
       .then(() => (typeof s.hive.leave === 'function' ? s.hive.leave({ timeoutMs: 10000 }) : (s.hive.stop(), null)))
-      .then((r) => { if (r && (r.unsent.length || r.roomUnsent)) console.error(`[hive-mcp] left before the relay accepted: ${[...r.unsent, ...(r.roomUnsent ? ['(room messages)'] : [])].join(', ')}`) })
-      .catch(() => { /* leaving is best-effort; exiting is not */ })
+      .then((r) => { if (r && (r.unsent.length || r.roomUnsent)) console.error(`[hive-mcp] ${s.name} left before the relay accepted: ${[...r.unsent, ...(r.roomUnsent ? ['(room messages)'] : [])].join(', ')}`) })
+      .catch(() => { /* leaving is best-effort; exiting is not */ })))
       .finally(() => setTimeout(done, 200))
   }
   await server.connect(transport)
@@ -2375,13 +2633,13 @@ export const _test = {
   // Exposed so the throttle's saving is asserted against the counter itself rather than inferred
   // from what happened not to appear in a tool result. Counting absences is how you prove a thing
   // is quiet, not how you prove it is working.
-  throttleStats: () => throttle.stats(),
-  setSession(s) { session = s },
-  getSession() { return session },
+  throttleStats: () => voice().throttle.stats(),
+  setSession(s) { members.clear(); shared = false; if (s) members.set(lower(s.name), s) },
+  getSession: current,
   tryResumeSession,
   // One process serves one app, so "said once" is per process; a test that plays two apps in one
   // process forgets between them.
-  forget: (key) => explained.delete(key),
+  forget: (key) => voice().explained.delete(key),
   mixedLine,
   listenerStatusFor,
   settlePresence,

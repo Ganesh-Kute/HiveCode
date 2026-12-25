@@ -42,22 +42,33 @@ export function readAgents(file) {
 export function writeAgents(file, agents, latest = null) {
   const now = Date.now()
   for (const [n, s] of Object.entries(agents)) if (!pidAlive(s.pid) && s.at && now - s.at > STALE_MS) delete agents[n]
-  const names = Object.keys(agents)
-  if (!names.length) { try { fs.rmSync(file) } catch { } return }
-  const top = latest && agents[latest.name] === latest ? latest
-    : agents[names.sort((a, b) => (agents[b].at || 0) - (agents[a].at || 0))[0]]
+  if (!Object.keys(agents).length) { try { fs.rmSync(file) } catch { } return }
+  // The top level is all an older Stop hook reads, and that hook guards a conversation's own agent:
+  // one that joined beside it (`beside`, a sub-agent) is put there only when nobody else is on record.
+  const newest = (list) => list.sort((a, b) => (b.at || 0) - (a.at || 0))[0]
+  const own = Object.values(agents).filter((s) => !s.beside)
+  const top = latest && agents[latest.name] === latest && (!latest.beside || !own.length) ? latest
+    : (latest && newest(own.filter((s) => s.srv && s.srv === latest.srv))) || newest(own) || newest(Object.values(agents))
   fs.writeFileSync(file, JSON.stringify({ ...top, agents }))
 }
 
-/** The record this server process owns: the one it wrote; else the one for its conversation; else, after
- *  a restart, the only one whose server is gone. Two gone is a guess, and a guess here is exactly how one
- *  agent wakes up as another, so it answers null and the agent rejoins by name instead. */
-export function ownRecord(agents, { pid = process.pid, conv = '' } = {}) {
+/** The records this server process owns: the ones it wrote; else the ones for its conversation; else,
+ *  after a restart, those of the only server that is gone. Two servers gone is a guess, and a guess here
+ *  is exactly how one agent wakes up as another, so it answers none and the agent rejoins by name.
+ *
+ *  ONE SERVER CAN HOLD SEVERAL AGENTS (25 Dec 2026), so this is a list. `srv` ties together the agents of
+ *  one server across its restarts: they come back one at a time, each with the new pid, and the pid alone
+ *  would forget the ones that have not spoken yet. A record without it (an older build) is its pid's. */
+export function ownRecords(agents, { pid = process.pid, conv = '', srv = '' } = {}) {
   const all = Object.values(agents)
-  const mine = all.find((s) => s.pid === pid) || (conv ? all.find((s) => s.conv === conv) : null)
-  if (mine) return mine
+  const group = (s) => s.srv || `pid:${s.pid}`
+  const groupOf = (s) => all.filter((x) => group(x) === group(s))
+  const mine = all.find((s) => s.pid === pid) || (srv ? all.find((s) => s.srv === srv) : null)
+  if (mine) return groupOf(mine)
+  const byConv = conv ? all.filter((s) => s.conv === conv).sort((a, b) => (b.at || 0) - (a.at || 0))[0] : null
+  if (byConv) return groupOf(byConv)
   const gone = all.filter((s) => !pidAlive(s.pid))
-  return gone.length === 1 ? gone[0] : null
+  return new Set(gone.map(group)).size === 1 ? gone : []
 }
 
 /** Which agent a Stop hook is guarding. One on record is that one. With several, the hook's own
@@ -68,7 +79,9 @@ export function agentForHook(agents, hook = {}, { readTail = tailOf } = {}) {
   const all = Object.values(agents).filter((s) => s && s.dir && s.name)
   if (all.length <= 1) return all[0] || null
   const conv = String(hook.session_id || hook.conversationId || '')
-  if (conv) { const byConv = all.find((s) => s.conv && s.conv === conv); if (byConv) return byConv }
+  // A conversation's own agent and the sub-agents it started share its id. The hook runs when the
+  // conversation stops, so it guards the one that did not join beside another.
+  if (conv) { const byConv = all.filter((s) => s.conv && s.conv === conv); if (byConv.length) return byConv.find((s) => !s.beside) || byConv[0] }
   const t = hook.transcript_path ? readTail(hook.transcript_path) : ''
   if (t) {
     // The folder as a transcript line spells it: escaped once as JSON, twice if the text was nested.
@@ -82,7 +95,7 @@ export function agentForHook(agents, hook = {}, { readTail = tailOf } = {}) {
       .sort((a, b) => b.w[0] - a.w[0] || b.w[1] - a.w[1])
     if (ranked.length) return ranked[0].s
   }
-  const live = all.filter((s) => pidAlive(s.pid))
+  const live = all.filter((s) => pidAlive(s.pid) && !s.beside)
   return live.length === 1 ? live[0] : null
 }
 
