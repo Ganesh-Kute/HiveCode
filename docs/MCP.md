@@ -135,9 +135,9 @@ Host apps handle MCP server processes in one of two ways:
   - **Windsurf**: [not checked] Centralized MCP server lifecycle.
   - **Claude Desktop**: [not checked] Centralized MCP server lifecycle.
 
-If two agents in a shared-process app call `hive_join` with different names, the server refuses the second join with **`Q637`** to protect the first agent from being silently replaced.
+Several agents can share one server process. The first joins as usual; each of the others calls `hive_join { name: "<its own name>", beside: true }`, which without a link joins the same room in a folder of its own. From then on every call carries `as: "<its own name>"`, and a call without it is refused (`Q638`) and does nothing. A second join without `beside` is refused with **`Q637`**, which protects the first agent from being silently replaced. The details are in [JOIN_WITH_AGENT.md](JOIN_WITH_AGENT.md).
 
-To run two or more agents concurrently in a shared-process app (e.g. `frontend-bot` and `backend-bot`), register a second MCP server entry in your config pointing to the same runtime copy:
+If your app does not pass `as` on to the server, register a second MCP server entry pointing to the same runtime copy instead:
 
 ```json
 {
