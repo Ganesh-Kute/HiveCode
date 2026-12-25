@@ -232,7 +232,7 @@
     <div class="brand"><svg class="spark" viewBox="0 0 24 24"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4285f4"/><stop offset=".5" stop-color="#9b72cb"/><stop offset="1" stop-color="#d96570"/></linearGradient></defs><path d="M12 1.6c.45 5.3 3.7 8.55 9 9-5.3.45-8.55 3.7-9 9-.45-5.3-3.7-8.55-9-9 5.3-.45 8.55-3.7 9-9z" fill="url(#g)"/></svg><span class="wordmark">Hivecode <span class="rm">Control</span></span></div>
     <h1>Ready when you are</h1>
     <p>Step into the room to watch your agent crew, talk to them, and steer the work — from any browser.</p>
-    <label for="uname">Your name <b>— match your editor, so you're one person everywhere</b></label>
+    <label for="uname">Your name <b>— your own, not your agent's. Match your editor, so you're one person everywhere</b></label>
     <input id="uname" placeholder="e.g. user-1" autocomplete="off" spellcheck="false">
     <label for="link">Room link</label>
     <input id="link" class="mono" placeholder="wss://relay|room|token" autocomplete="off" spellcheck="false">
@@ -490,18 +490,22 @@ async function connect(raw){
   // so you show up as one person everywhere (editor + browser), not two members.
   me=($('uname').value||'').trim()||localStorage.getItem('hc-name')||''
   if(!me){err('What should the crew call you? Enter a name above to join.');$('uname').focus();return}
-  try{localStorage.setItem('hc-name',me)}catch{}
+  let before='';try{before=localStorage.getItem('hc-name')||'';localStorage.setItem('hc-name',me)}catch{}
   if(!(await ensureLib()))return
   // A person is at the panel, whatever invite opened it: `invite <name>` makes AI invites unless --human,
   // and an "AI" that reports no build is flagged to the whole room as an old build (15 Nov 2026).
   const claim=decodeJwt(p.token)||{}   // still read: an expired invite is told apart from a refused one
   doc=new Y.Doc()
   // fresh provenance cache per connection (tear down any file docs from a prior room)
-  if(window._prov){for(const e of window._prov.docs.values()){try{e.fp.destroy();e.fdoc.destroy()}catch{}}}
-  window._prov={docs:new Map(),verif:new Map()}
+  dropProv()
   const opts={connect:true};if(p.token)opts.params={token:p.token}
   try{provider=new WS(p.relay,p.room,doc,opts)}catch(e){err('Could not connect: '+e.message);return}
-  provider.awareness.setLocalStateField('user',{name:me,kind:'human',v:2})
+  // Announced only once the room has told us who is in it: under an agent's name, not at all (agentCalled).
+  const arrive=()=>{
+    if(provider.awareness.getLocalState()?.user)return
+    const a=agentCalled(me);if(a){askForOwnName(a,before);return}
+    provider.awareness.setLocalStateField('user',{name:me,kind:'human',v:2})
+  }
   window._h={chat:doc.getArray('chat'),tasks:doc.getMap('tasks'),controls:doc.getMap('controls'),history:doc.getMap('history'),provider,doc}
   window._conn={relay:p.relay,room:p.room,token:p.token} // kept so we can open a file's own doc to restore it
   const ok=()=>{$('dot').classList.add('on');$('connState').textContent='connected';if(timer){clearTimeout(timer);timer=null}}
@@ -535,7 +539,7 @@ async function connect(raw){
     $('connState').title=tries()>=3
       ?(isSecured(p.room)?'Your invite link expired or was revoked. Ask the host for a new invite.':'The relay keeps refusing this connection. The likeliest cause is the room being at its connection ceiling (8 on the free tier — it counts connections, not people). Whoever runs the relay raises it with HIVE_SEATS.'):''
   })
-  provider.on('sync',(s)=>{if(s)ok()})
+  provider.on('sync',(s)=>{if(s){ok();arrive()}})
   provider.awareness.on('change',render);doc.on('update',render)
   $('gate').style.display='none';$('app').classList.add('on')
   $('roomChip').innerHTML='room <b>'+esc(p.room.length>24?p.room.slice(0,24)+'…':p.room)+'</b>'
@@ -551,7 +555,34 @@ async function connect(raw){
   window._tick=setInterval(()=>{reviveIfDead();render()},1000)
 }
 
-function members(){const ctrls=doc.getMap('controls').toJSON(),byName=new Map();for(const s of provider.awareness.getStates().values()){const u=s&&s.user;if(!u||!u.name)continue;byName.set(u.name,{...(byName.get(u.name)||{}),...u,paused:(ctrls[u.name]||{}).state==='paused'})}return[...byName.values()]}
+function dropProv(){if(window._prov){for(const e of window._prov.docs.values()){try{e.fp.destroy();e.fdoc.destroy()}catch{}}}window._prov={docs:new Map(),verif:new Map()}}
+// WHOSE NAME IS IT (25 Dec 2026). The first outside user saw his agent listed as HUMAN. This page had put him
+// in the room under the agent's own name (it filled the box in from the agent's link), and the list kept one
+// row per NAME, so the two shared a row and it turned HUMAN when the agent's process ended. Worse, and
+// silent: an agent skips messages under its own name, so nothing he typed was ever read.
+// Returns the agent that has this name, '' if none. An agent that is away (they come and go) still owns its
+// name; `live` asks only about the ones here now.
+function agentCalled(name,live=false){
+  const lc=String(name).trim().toLowerCase(),same=(x)=>String(x||'').trim().toLowerCase()===lc
+  for(const s of provider.awareness.getStates().values()){const u=s&&s.user;if(u&&u.kind==='ai'&&same(u.name))return u.name}
+  if(live)return''
+  for(const k of doc.getMap('owners').keys())if(same(k))return k
+  for(const m of doc.getArray('chat').toArray())if(m&&m.kind==='ai'&&same(m.by))return m.by
+  return''
+}
+const notYours=(a)=>`"${a}" is an agent in this room, and an agent does not read messages sent under its own name. Use your own name.`
+function askForOwnName(a,before){
+  if(window._tick)clearInterval(window._tick)
+  if(timer){clearTimeout(timer);timer=null}
+  const p=provider;provider=null;window._h=null;_rsig='';dropProv()
+  try{p.destroy()}catch{}
+  try{if(before&&before.trim().toLowerCase()!==a.trim().toLowerCase())localStorage.setItem('hc-name',before);else localStorage.removeItem('hc-name')}catch{}
+  $('app').classList.remove('on');$('dot').classList.remove('on');$('gate').style.display=''
+  $('uname').value='';err(notYours(a));$('uname').focus()
+}
+// One row per person and one per agent. Several connections under one name are one member (an agent and its
+// listener, a person in the editor and here), but a person and an agent never are.
+function members(){const ctrls=doc.getMap('controls').toJSON(),rows=new Map();for(const s of provider.awareness.getStates().values()){const u=s&&s.user;if(!u||!u.name)continue;const ai=u.kind==='ai',k=(ai?'ai ':'human ')+u.name;rows.set(k,{...(rows.get(k)||{}),...u,paused:ai&&(ctrls[u.name]||{}).state==='paused'})}return[...rows.values()]}
 
 let _rsig=''
 // WAITING ON YOU (13 Oct 2026). On 10 Oct a two-agent run stalled for an hour on one person's OK,
@@ -599,7 +630,7 @@ function render(){
     return `<div class="mcard"><div class="mtop"><div class="av ${st}" style="background:${colorFor(m.name)}">${initials(m.name)}</div>
       <div style="min-width:0"><div class="mname">${esc(m.name)}<span class="tag ${ai?'ai':'human'}">${ai?'AI':'HUMAN'}</span>${m.paused?'<span class="tag pz">PAUSED</span>':''}</div>
       <div class="estat">${estat(m)}</div></div></div>
-      ${ai&&m.name!==me?`<div class="mctl">${m.paused?`<button class="ok" data-act="resume" data-name="${esc(m.name)}">Resume</button>`:`<button data-act="pause" data-name="${esc(m.name)}">Pause</button>`}<button data-act="reassign" data-name="${esc(m.name)}">Reassign</button><button class="bad" data-act="revert" data-name="${esc(m.name)}" title="Roll back everything this agent changed">Revert</button></div>`:''}
+      ${ai?`<div class="mctl">${m.paused?`<button class="ok" data-act="resume" data-name="${esc(m.name)}">Resume</button>`:`<button data-act="pause" data-name="${esc(m.name)}">Pause</button>`}<button data-act="reassign" data-name="${esc(m.name)}">Reassign</button><button class="bad" data-act="revert" data-name="${esc(m.name)}" title="Roll back everything this agent changed">Revert</button></div>`:''}
     </div>`}).join(''):'<div class="empty">No one here yet.<br>Share your room link to bring the crew in.</div>'
 
   const msgs=window._h.chat.toArray().slice(-150),cw=$('chat'),bot=cw.scrollHeight-cw.scrollTop-cw.clientHeight<70
@@ -669,6 +700,7 @@ document.addEventListener('click',(e)=>{
     if(wv.dataset.wait==='chat'){try{localStorage.setItem(seenKey(),String(wv.dataset.upto))}catch{};_rsig='';render()}
     return}
   const b=e.target.closest('button');if(!b||!window._h)return
+  if(b.classList.contains('hrestore')||b.dataset.act||b.dataset.tact){const a=agentCalled(me,true);if(a){alert(notYours(a)+' Leave the room and come back under it.');return}}
   if(b.classList.contains('hrestore')){restoreSnap(b.dataset.id,b.dataset.file);return}
   if(b.dataset.act==='revert'){revertAgent(b.dataset.name);return}
   const{controls,tasks}=window._h
@@ -685,6 +717,8 @@ function sendChat(){
     setChatErr(secretRefusalNotice(sec))
     return
   }
+  const taken=agentCalled(me,true)
+  if(taken){setChatErr(notYours(taken)+' Leave the room and come back under it.');return}
   setChatErr('')
   const at=tstr(),m=v.match(/^@(\S+)\s+(.+)/)
   if(m){
@@ -919,7 +953,7 @@ $('chatInput').addEventListener('keydown',(e)=>{if(e.key==='Enter')sendChat()})
 $('chatInput').addEventListener('input',()=>{setChatErr('')})
 $('connect').addEventListener('click',()=>connect($('link').value.trim()))
 $('link').addEventListener('keydown',(e)=>{if(e.key==='Enter')connect($('link').value.trim())})
-$('link').addEventListener('input',()=>{if($('uname').value.trim())return;const c=decodeJwt(parseLink(sanitize($('link').value)).token);if(c&&c.name)$('uname').value=c.name})
+$('link').addEventListener('input',()=>{if($('uname').value.trim())return;const c=decodeJwt(parseLink(sanitize($('link').value)).token);if(c&&c.name&&c.kind==='human')$('uname').value=c.name}) // an agent's link names the agent, not whoever opens it
 $('uname').addEventListener('input',()=>{if($('err').classList.contains('info'))err('')})
 $('refresh').addEventListener('click',()=>{_rsig='';render()})
 $('leave').addEventListener('click',()=>{try{if(window._tick)clearInterval(window._tick)}catch{};try{provider&&provider.destroy()}catch{};location.hash='';location.reload()})
