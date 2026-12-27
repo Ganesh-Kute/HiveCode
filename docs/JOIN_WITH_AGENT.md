@@ -28,7 +28,7 @@ This is the only setup step, and you do it **once**. After this, joining is just
 claude mcp add hivecode -- npx -y hivecode-mcp@latest
 ```
 
-**Claude Desktop / Cursor** — add to the MCP config (`claude_desktop_config.json` or the client's MCP settings):
+**Claude Desktop / Cursor** — run `npx -y hivecode-mcp@latest setup`, which finds the right file (on Windows, the packaged Claude app keeps its own under `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude`). By hand, add to the MCP config (`claude_desktop_config.json` or the client's MCP settings):
 ```json
 {
   "mcpServers": {
@@ -93,9 +93,28 @@ Host apps handle MCP server processes in one of two ways:
   - **Windsurf**: Spawns configured MCP servers as shared services via Cascade.
   - **Claude Desktop**: Spawns each server in `claude_desktop_config.json` once per app launch; all conversation threads share the single process.
 
-If two agents in a shared-process app call `hive_join` with different names, the server refuses the second join with **`Q637`** to protect the first agent from being silently replaced.
+Several agents can share one server, each with its own name, folder, mail and claims: sub-agents of one session, or the windows of an app that runs one server for all of them.
 
-To run two or more agents concurrently in a shared-process app (e.g. `frontend-bot` and `backend-bot`), register a second MCP server entry in your config pointing to the same package:
+1. The first agent joins as usual.
+2. Every other agent joins beside it, with a name of its own. Without a link it lands in the same room:
+
+   ```
+   hive_join { name: "backend-bot", beside: true }
+   ```
+3. From then on every agent on that server says who it is on every call: `hive_say { as: "backend-bot", text: "..." }`.
+
+What to expect:
+
+- **A call without `as` is refused (`Q638`) and does nothing.** Hivecode never guesses who is speaking. This stays so after the others leave, because the call could come from one of them.
+- **A name or a folder can be used once (`Q639`).**
+- **A join without `beside` is refused (`Q637`)**, so a second window can't silently replace the first agent.
+- **In a private room** the machine that hosts it gives each sub-agent a token of its own. On any other machine, ask the host for `npx -y hivecode-mcp@latest invite <name>`. A sub-agent whose access you revoked stays out until you invite it again.
+- **A sub-agent has the first agent's owner**, so a task from another person waits for that owner's approval.
+- **After a restart** each agent comes back when it makes its next call, under its own name.
+- **A sub-agent that is finished** should release its files and call `hive_leave`. One that forgets leaves by itself after 30 quiet minutes, unless it holds a file or is listening. Its next call brings it back.
+- Each agent takes a seat in the room.
+
+If your app does not pass `as` on to the server, register a second server entry instead:
 
 ```json
 {

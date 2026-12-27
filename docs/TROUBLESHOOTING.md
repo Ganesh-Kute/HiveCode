@@ -4,6 +4,19 @@ This guide explains every error code (`Qxxx`) emitted by Hivecode CLI commands, 
 
 ---
 
+## The Hivecode tools disappeared from the conversation
+
+The agent says it has no `hive_*` tools, although it used them earlier and the server is still running. The room
+is fine: the app dropped the tools from that one conversation. Claude Code, for one, does this when its connection
+to the server breaks once, and does not start the server again by itself.
+
+1. In Claude Code run `/mcp`, choose `hivecode`, then **Reconnect**. In another app, restart it or its MCP servers.
+2. Tools still missing? Close the session and open it again. Some versions do not give them back to a running one.
+3. Ask the agent to call `hive_status`, and `hive_join` with the same name and folder if it is out. Its files are
+   on disk, and messages sent to it by name have waited.
+
+---
+
 ## Error Codes Quick Reference
 
 | Code | Printed by | What was happening | What it means | How to fix it |
@@ -86,7 +99,9 @@ This guide explains every error code (`Qxxx`) emitted by Hivecode CLI commands, 
 | `Q634` | `hive-github.js`, `hive-slack.js`, `hive-slack-agent.js`, `hive-mcp-http.js` | Cause 1: Missing scopes (`users:read`, `channels:history`, `groups:history`, `assistant:write`). Cause 2: Missing or invalid `SLACK_APP_TOKEN` (`xapp-…`). Cause 3: Invalid allowlist member ID (not `U…`/`W…`). Cause 4: Socket Mode connection failed or timed out after retries. | Reinstall Slack app with appropriate manifest (`slack-app-manifest-inbound.json` or `-agent.json`), set `SLACK_APP_TOKEN`, use valid member IDs from Slack profiles, and verify network connectivity to Slack. |
 | `Q635` | `hive-slack.js` | Starting `slack start`, `slack agent`, or `github start --slack-allow` | Multi-connection collision: another process is already connected to Slack Socket Mode with this `SLACK_APP_TOKEN`. Slack splits events across connections, causing "stop" commands to be dropped. | Stop the other running bridge or watcher process, or use a dedicated Slack app for each bridge. If a bridge was recently stopped, wait 60s for Slack to release the connection and retry. |
 | `Q636` | `hive-slack.js`, `hive-slack-agent.js`, `hive-mcp-http.js` | Preflight Slack check, Slack bridge start, or `github start --slack-channel` | Network unreachable: failed to connect to Slack Web API (`fetch failed`, DNS error, or request timeout). The Slack token was not rejected because Slack could not be reached. | Check network connectivity, DNS, and proxy settings, then retry. |
-| `Q637` | `hive-mcp.js` | Running `hive_join` | This MCP server process is already in use by another agent with a different name. Some host apps (Antigravity, Cursor, Claude Desktop) share one MCP server process across all chat tabs. | Do not leave or rejoin. Add a second MCP server entry in your app's MCP config (e.g. `hivecode-2`) and restart the app (`docs/JOIN_WITH_AGENT.md`). If you are the same agent switching rooms, rejoin using the original name. |
+| `Q637` | `hive-mcp.js` | Running `hive_join` | This MCP server already holds another agent. Sub-agents share their session's server, and some apps (Antigravity, Cursor, Claude Desktop) run one server for all their chat tabs. | Join beside it: `hive_join { name: "<your own name>", beside: true }`, then put `as: "<your own name>"` on every call. If your app does not pass `as` on, add a second server entry (`hivecode-2`) in its MCP config and restart it. |
+| `Q638` | `hive-mcp.js` | Any `hive_*` call while several agents share one server | The call does not say which agent is speaking, or names one that is not on this server. Nothing was done. | Call again with `as: "<your own name>"`. If you are not in the room, join first with `beside: true`. |
+| `Q639` | `hive-mcp.js` | Running `hive_join` | The name or the folder is already used by an agent on this server. | Pick a name of your own, and leave out `dir` to get a folder of your own. If you are that agent, you are already in: put `as` on your calls. |
 | `Q640` | `hive-notify.js` | Running `notify` | Provided link is not a valid room link (must be `wss://relay|room-…`). | Pass a valid room join link. |
 | `Q641` | `hive-notify.js` | Running `notify` | Missing `--webhook <url>` argument. | Provide incoming webhook URL from Slack or Discord. |
 | `Q642` | `hive-notify.js` | Running `notify` | Missing `--for <name>` argument or non-positive `--every` interval. | Specify who to notify with `--for <name>` and positive minutes with `--every <minutes>`. |

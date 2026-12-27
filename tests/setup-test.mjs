@@ -322,6 +322,45 @@ section('H. setup arms the stop gate for Antigravity, beside the hooks already t
 }
 
 // ---------------------------------------------------------------------------------------------
+// 25 Dec 2026: the Claude app from Anthropic's installer or the Store is a PACKAGED app. Windows gives it a
+// private copy of AppData, and %APPDATA%\Claude does not exist for anyone else. So setup, run in a normal terminal,
+// said "Claude Desktop  not installed" about an app that was running, and left it starting a six-week-old Hivecode.
+// The trap in the fix: with no private config the app reads the normal one, so a new private file holding only
+// hivecode would hide every other MCP server its person has.
+section('P. the packaged Claude app on Windows')
+{
+  const NAME = 'claude_desktop_config.json', FAMILY = 'Claude_pzs8sxrjxfjjc'
+  const place = (h) => ({ classic: path.join(h, 'AppData', 'Roaming', 'Claude', NAME), pkg: path.join(h, 'AppData', 'Local', 'Packages', FAMILY), own: path.join(h, 'AppData', 'Local', 'Packages', FAMILY, 'LocalCache', 'Roaming', 'Claude', NAME) })
+  const files = (h) => S.agentTargets(h, { APPDATA: path.join(h, 'AppData', 'Roaming') }, 'win32').filter((t) => /^claude-desktop/.test(t.id) && fs.existsSync(t.present)).map((t) => t.file)
+  const cfg = (o) => JSON.stringify({ mcpServers: o }, null, 2)
+  const is = (h, want) => JSON.stringify(files(h)) === JSON.stringify(want)
+
+  const a = tmp('pkg'), A = place(a); put(A.own, cfg({}))
+  T('P1 its own config is the one set up', is(a, [A.own]), files(a).join(' , ') || 'not installed')
+  const b = tmp('pkg-shared'), B = place(b); fs.mkdirSync(B.pkg, { recursive: true }); put(B.classic, cfg({ mine: { command: 'm' } }))
+  T('P2 with no config of its own it reads the normal one, so only that is written', is(b, [B.classic]), files(b).join(' , '))
+  const c = tmp('pkg-new'), C = place(c); fs.mkdirSync(C.pkg, { recursive: true })
+  T('P3 installed and never configured: its own file is created', is(c, [C.own]), files(c).join(' , ') || 'not installed')
+  const d = tmp('pkg-both'), D = place(d); put(D.own, cfg({})); put(D.classic, cfg({}))
+  T('P4 both kinds installed: both files are set up', is(d, [D.own, D.classic]), files(d).join(' , '))
+  const e = tmp('pkg-none'), E = place(e); fs.mkdirSync(path.join(path.dirname(E.pkg), 'Claude_Notes_By_Someone'), { recursive: true }); put(path.join(path.dirname(E.pkg), 'NotClaude_pzs8sxrjxfjjc', 'x'), '')
+  T('P5 another app whose name only looks like it is left alone', is(e, []), files(e).join(' , '))
+  put(E.classic, cfg({}))
+  T('P6 the ordinary install is found as before', is(e, [E.classic]), files(e).join(' , '))
+  T('P7 none of this on macOS or Linux', ['darwin', 'linux'].every((os) => S.agentTargets(a, {}, os).filter((t) => /^claude-desktop/.test(t.id)).length === 1))
+
+  if (process.platform === 'win32') {
+    put(A.own, cfg({ mine: { command: 'm' }, hivecode: { command: 'node', args: ['C:/old/0.14.0/hive-mcp.js'], env: { HIVE_TOKEN: 'keepme' } } }))
+    const r = runSetup(a, ['--name', 'Tester']), got = json(A.own).mcpServers
+    T('P8 a real run replaces its old Hivecode and says READY', /READY/.test(lineFor(r.out, 'Claude Desktop')) && got.hivecode.args[0] === MCP, lineFor(r.out, 'Claude Desktop') || r.out)
+    T('P9 ...keeps the other servers and the token, and tells its person to restart it', got.mine && got.hivecode.env && got.hivecode.env.HIVE_TOKEN === 'keepme' && /quit Claude Desktop fully/.test(r.out), JSON.stringify(got))
+    T('P10 ...and makes no file where the app does not look', !fs.existsSync(A.classic))
+    const r2 = runSetup(d, ['--name', 'Tester'])
+    T('P11 with both kinds, one line, and both files hold the entry', r2.out.split('\n').filter((l) => /^\s*Claude Desktop/.test(l)).length === 1 && [D.own, D.classic].every((f) => (json(f).mcpServers.hivecode || {}).args), r2.out.split('\n').filter((l) => /Claude Desktop/.test(l)).join(' // '))
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 if (process.argv.includes('--package')) {
   section('E. the npx path: packed, installed like npx, then the install deleted')
   const P = tmp('pkg')

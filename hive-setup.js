@@ -45,6 +45,27 @@ import { relayFetch } from './hive-transport.js' // /health through the proxy, a
 export const SERVER_KEY = 'hivecode'
 const BACKUP_SUFFIX = '.before-hivecode'
 
+/**
+ * THE PACKAGED CLAUDE APP (25 Dec 2026). Installed from Anthropic's Windows installer or the Store, Claude
+ * Desktop runs with a private copy of AppData, in Packages\Claude_<publisher id>. Outside the app %APPDATA%\Claude
+ * may not exist at all, so setup called a running app "not installed" and left it on an old Hivecode.
+ * Windows gives the app its private file if there is one, else the normal one. So a private file is written
+ * only when it exists already or when neither does: made beside a normal one, it would hide every other
+ * MCP server listed there. The folder comes from `home`, never from LOCALAPPDATA: a run against another
+ * home (a test) must not reach this user's real app.
+ */
+function claudeDesktopFiles(home, classicDir, platform) {
+  const NAME = 'claude_desktop_config.json', classic = { file: path.join(classicDir, NAME), present: classicDir }
+  if (platform !== 'win32') return [classic]
+  const packages = path.join(home, 'AppData', 'Local', 'Packages')
+  let names = []
+  try { names = fs.readdirSync(packages).filter((n) => /^Claude_[a-z0-9]{13}$/i.test(n)) } catch { /* no packaged apps */ }
+  const own = names.map((n) => ({ file: path.join(packages, n, 'LocalCache', 'Roaming', 'Claude', NAME), present: path.join(packages, n) }))
+  const used = own.filter((o) => fs.existsSync(o.file)), normal = fs.existsSync(classic.file)
+  if (used.length) return normal ? [...used, classic] : used
+  return normal || !own.length ? [classic] : own
+}
+
 /** Every agent app we know how to configure, and where each keeps its MCP servers. */
 export function agentTargets(home = os.homedir(), env = process.env, platform = process.platform) {
   const claudeDesktopDir = platform === 'win32' ? path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Claude')
@@ -66,8 +87,8 @@ export function agentTargets(home = os.homedir(), env = process.env, platform = 
       restart: 'Cursor Settings > MCP, then turn hivecode off and on (or restart Cursor)' },
     { id: 'windsurf', label: 'Windsurf', file: path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), present: path.join(home, '.codeium', 'windsurf'),
       restart: 'Windsurf > MCP servers > Refresh (or restart Windsurf)' },
-    { id: 'claude-desktop', label: 'Claude Desktop', file: path.join(claudeDesktopDir, 'claude_desktop_config.json'), present: claudeDesktopDir,
-      restart: 'quit Claude Desktop fully (tray icon > Quit) and open it again' },
+    ...claudeDesktopFiles(home, claudeDesktopDir, platform).map((f, i) => ({ id: i ? `claude-desktop-${i + 1}` : 'claude-desktop', label: i ? 'Claude Desktop (2nd)' : 'Claude Desktop', ...f,
+      ...(i ? { secondaryOf: 'claude-desktop' } : {}), restart: 'quit Claude Desktop fully (tray icon > Quit) and open it again' })),
     // The Gemini CLI shares ~/.gemini with Antigravity, so its directory proves nothing. Its own
     // settings file does: the CLI writes it on first run.
     { id: 'gemini-cli', label: 'Gemini CLI', file: path.join(home, '.gemini', 'settings.json'), present: path.join(home, '.gemini', 'settings.json'),
